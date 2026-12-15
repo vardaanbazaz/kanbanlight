@@ -10,7 +10,14 @@
   const branchEl = document.getElementById('branch');
   const noticeEl = document.getElementById('notice');
   const dialog = document.getElementById('dialog');
+  const rail = document.getElementById('rail');
+  const railButtons = Array.from(rail.querySelectorAll('button'));
+  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view') };
+  const overviewBody = document.getElementById('overview-body');
   let waiting = false;
+  let section = null; // Taken from the host on the first state only; the page owns it after that.
+  let openMenu = null; // { menu, trigger } of the column menu that is open, if any.
+  let refocus = null; // Column id whose menu button gets focus back after the next render.
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -100,10 +107,126 @@
     openDialog(col ? 'Column' : 'New column', fields, [[col ? 'Save' : 'Add', save]]);
   }
 
+  /** Shows one section; `remember` asks the host to save it for this workspace. */
+  function show(name, remember) {
+    section = name;
+    for (const k in views) views[k].hidden = k !== name;
+    for (const b of railButtons) b.setAttribute('aria-current', b.dataset.section === name ? 'page' : 'false');
+    if (remember) vscode.postMessage({ type: 'section', section: name }); // Not a board change, so not send().
+  }
+
+  function closeMenu(focusTrigger) {
+    if (!openMenu) return;
+    openMenu.menu.remove();
+    openMenu.trigger.setAttribute('aria-expanded', 'false');
+    if (focusTrigger) openMenu.trigger.focus();
+    openMenu = null;
+  }
+
+  /** The ⋯ button holding a column's move, edit and delete actions, as a keyboard-operable menu. */
+  function columnMenu(colData, i, count, wrap) {
+    const id = colData.id;
+    const items = [];
+    if (i > 0) items.push(['Move left', () => send({ type: 'moveColumn', columnId: id, delta: -1 })]);
+    if (i < count - 1) items.push(['Move right', () => send({ type: 'moveColumn', columnId: id, delta: 1 })]);
+    items.push(['Edit…', () => columnDialog(colData)]);
+    items.push(['Delete', () => send({ type: 'deleteColumn', columnId: id })]);
+    const trigger = el('button', 'menu-button', '⋯');
+    trigger.type = 'button';
+    trigger.dataset.col = id;
+    trigger.title = 'Column actions';
+    trigger.setAttribute('aria-label', 'Actions for column ' + colData.name);
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wasOpen = openMenu && openMenu.trigger === trigger;
+      closeMenu(wasOpen);
+      if (wasOpen) return;
+      const menu = el('div', 'menu');
+      menu.setAttribute('role', 'menu');
+      for (const [label, fn] of items) {
+        const b = el('button', '', label);
+        b.type = 'button';
+        b.tabIndex = -1;
+        b.setAttribute('role', 'menuitem');
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeMenu(true); // Focus goes back to the button, so a dialog returns it there too.
+          refocus = id;
+          if (fn() === false) refocus = null; // Host busy: nothing will render.
+        });
+        menu.append(b);
+      }
+      menu.addEventListener('keydown', (ev) => {
+        const all = Array.from(menu.children);
+        const at = all.indexOf(document.activeElement);
+        const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[ev.key];
+        if (to !== undefined) {
+          ev.preventDefault();
+          all[(to + all.length) % all.length].focus();
+        } else if (ev.key === 'Escape') {
+          ev.stopPropagation();
+          closeMenu(true);
+        } else if (ev.key === 'Tab') closeMenu(false);
+      });
+      wrap.append(menu);
+      trigger.setAttribute('aria-expanded', 'true');
+      openMenu = { menu, trigger };
+      menu.firstChild.focus();
+    });
+    return trigger;
+  }
+
+  function renderOverview(state) {
+    const o = state.overview;
+    const parts = [];
+    if (state.cards.length === 0) {
+      const empty = el('div', 'empty');
+      const open = button('Open Board', () => {
+        show('board', true);
+        railButtons[1].focus();
+      });
+      const start = state.columns.find((c) => c.action === 'start');
+      const eg = start ? ', such as ' + start.name : '';
+      empty.append(el('p', '', 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
+      parts.push(empty);
+    }
+    const facts = el('dl', 'facts');
+    facts.append(el('dt', '', 'Current branch'), el('dd', '', state.currentBranch === null ? state.noBranch : state.currentBranch));
+    facts.append(el('dt', '', 'Card'), el('dd', '', o.currentCard === null ? 'No card owns this branch' : o.currentCard));
+    parts.push(facts);
+    const table = el('table', 'counts');
+    const head = el('tr');
+    head.append(el('th', '', 'Column'), el('th', 'num', 'Cards'));
+    table.append(el('caption', '', 'Cards per column'), el('thead'), el('tbody'));
+    table.tHead.append(head);
+    for (const row of o.counts) {
+      const tr = el('tr');
+      tr.append(el('td', '', row.column), el('td', 'num', String(row.count)));
+      table.tBodies[0].append(tr);
+    }
+    parts.push(table, el('h2', '', 'Recent activity'));
+    if (o.recent.length === 0) parts.push(el('p', 'muted', 'Nothing recorded yet.'));
+    else {
+      const list = el('ol', 'events');
+      for (const e of o.recent) {
+        const li = el('li');
+        li.append(el('span', '', e.text), el('span', 'when', e.when));
+        list.append(li);
+      }
+      parts.push(list);
+    }
+    overviewBody.replaceChildren(...parts);
+  }
+
   function render(state) {
     waiting = state.busy;
     document.body.classList.toggle('busy', waiting);
-    branchEl.textContent = state.currentBranch === null ? 'Not a Git repository' : 'On branch: ' + state.currentBranch;
+    if (section === null) show(state.section, false);
+    renderOverview(state);
+    openMenu = null; // The board is rebuilt below, menu and all.
+    branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
     noticeEl.hidden = !state.notice;
     if (state.notice) {
       noticeEl.textContent = state.notice.text;
@@ -115,10 +238,7 @@
       const col = el('section', 'column');
       const head = el('div', 'column-head');
       const tools = el('div', 'tools');
-      if (i > 0) tools.append(button('←', () => send({ type: 'moveColumn', columnId: id, delta: -1 }), 'Move column left'));
-      if (i < state.columns.length - 1) tools.append(button('→', () => send({ type: 'moveColumn', columnId: id, delta: 1 }), 'Move column right'));
-      tools.append(button('Edit', () => columnDialog(colData), 'Rename or change the Git action'));
-      tools.append(button('Delete', () => send({ type: 'deleteColumn', columnId: id }), 'Delete this column (it must be empty)'));
+      tools.append(columnMenu(colData, i, state.columns.length, tools));
       head.append(el('h2', '', colData.name), tools);
       col.append(head, el('p', 'action', colData.actionText));
       for (const card of state.cards.filter((c) => c.columnId === id)) {
@@ -146,7 +266,27 @@
       });
       board.append(col);
     });
+    if (refocus !== null) {
+      const t = board.querySelector('[data-col="' + refocus + '"]'); // Ids are [a-z0-9] only.
+      if (t) t.focus();
+      refocus = null;
+    }
   }
+
+  rail.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) show(b.dataset.section, true);
+  });
+  rail.addEventListener('keydown', (e) => {
+    const at = railButtons.indexOf(document.activeElement);
+    if (at < 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    e.preventDefault();
+    railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
+  });
+  document.addEventListener('click', () => closeMenu(false));
+  dialog.addEventListener('close', () => {
+    if (!waiting) refocus = null; // Cancelled: no render follows. Save sets waiting first.
+  });
 
   document.getElementById('add-column').addEventListener('click', () => columnDialog(null));
   document.addEventListener('keydown', (e) => {

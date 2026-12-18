@@ -1,0 +1,89 @@
+// The activity record: what happened on the board, as names and times only, never file contents.
+// Kept in workspace storage beside the board, under the same schema version. No `vscode` import.
+import { LIMITS, SCHEMA_VERSION } from './model';
+
+export const MAX_EVENTS = 1000;
+
+/** Each event type and the names it carries, in sorted key order. */
+const FIELDS = {
+  cardCreated: ['card', 'column'],
+  cardRenamed: ['from', 'to'],
+  cardMoved: ['card', 'from', 'to'],
+  cardDeleted: ['card'],
+  columnAdded: ['column'],
+  columnRenamed: ['from', 'to'],
+  columnDeleted: ['column'],
+  branchCreated: ['branch', 'card'],
+  branchSwitched: ['branch', 'card'],
+  gitBlocked: ['card', 'reason'],
+} as const;
+
+export type EventType = keyof typeof FIELDS;
+export type EventFields<T extends EventType> = { [K in (typeof FIELDS)[T][number]]: string };
+export type ActivityEvent = { [T in EventType]: { at: number; type: T } & EventFields<T> }[EventType];
+
+export interface ActivityData {
+  version: typeof SCHEMA_VERSION;
+  events: ActivityEvent[];
+}
+
+/** Appends an event, dropping the oldest once there are more than MAX_EVENTS. */
+export function append(events: ActivityEvent[], e: ActivityEvent): void {
+  events.push(e);
+  if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+}
+
+function isEvent(e: unknown): e is ActivityEvent {
+  if (typeof e !== 'object' || e === null || Array.isArray(e)) return false;
+  const o = e as Record<string, unknown>;
+  if (typeof o.type !== 'string' || !Object.hasOwn(FIELDS, o.type)) return false;
+  const names: readonly string[] = FIELDS[o.type as EventType];
+  if (Object.keys(o).sort().join(',') !== ['at', 'type', ...names].sort().join(',')) return false;
+  if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) return false;
+  return names.every((k) => typeof o[k] === 'string' && (o[k] as string).length <= LIMITS.title);
+}
+
+/** Validates stored activity. Null if anything is off. */
+export function parseActivity(raw: unknown): ActivityData | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (Object.keys(o).sort().join(',') !== 'events,version' || o.version !== SCHEMA_VERSION) return null;
+  if (!Array.isArray(o.events) || o.events.length > MAX_EVENTS || !o.events.every(isEvent)) return null;
+  return raw as ActivityData;
+}
+
+/** One event in plain words. */
+export function describe(e: ActivityEvent): string {
+  switch (e.type) {
+    case 'cardCreated':
+      return `Card "${e.card}" added to ${e.column}`;
+    case 'cardRenamed':
+      return `Card "${e.from}" renamed to "${e.to}"`;
+    case 'cardMoved':
+      return `Card "${e.card}" moved from ${e.from} to ${e.to}`;
+    case 'cardDeleted':
+      return `Card "${e.card}" deleted`;
+    case 'columnAdded':
+      return `Column ${e.column} added`;
+    case 'columnRenamed':
+      return `Column ${e.from} renamed to ${e.to}`;
+    case 'columnDeleted':
+      return `Column ${e.column} deleted`;
+    case 'branchCreated':
+      return `Branch ${e.branch} created for "${e.card}"`;
+    case 'branchSwitched':
+      return `Switched to ${e.branch} for "${e.card}"`;
+    case 'gitBlocked':
+      return `Git action for "${e.card}" blocked: ${e.reason}`;
+  }
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 days ago". */
+export function ago(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
+  const d = Math.floor(s / 86_400);
+  return d === 1 ? '1 day ago' : `${d} days ago`;
+}

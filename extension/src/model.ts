@@ -93,10 +93,20 @@ export function uniqueBranch(base: string, taken: ReadonlySet<string>): string {
   return `${base}-${n}`;
 }
 
+/** What the board knows about Git for the open folder. Only 'repo' means Git ran and found a repository. */
+export type RepoState = 'no-folder' | 'untrusted' | 'not-repo' | 'repo';
+
+/** Why there is no current branch, as the header and Overview say it. */
+export const NO_BRANCH: Record<Exclude<RepoState, 'repo'>, string> = {
+  'no-folder': 'No folder open',
+  untrusted: 'Folder not trusted',
+  'not-repo': 'Not a Git repository',
+};
+
 /** The plain line under a column's name saying what moving a card there does in Git. */
-export function actionLine(action: GitAction, base: string | null): string {
+export function actionLine(action: GitAction, repo: RepoState, base: string | null): string {
   if (action === 'none') return 'No Git action';
-  return base
-    ? `Moving a card here creates its branch from ${base} and switches to it`
-    : 'Moving a card here switches to its branch (a new branch needs a main or master branch)';
+  if (repo === 'untrusted') return "Starts the card's branch (needs a trusted folder)";
+  if (repo !== 'repo') return "Starts the card's branch (needs a Git repository)";
+  return base ? `Starts the card's branch from ${base}` : "Switches to the card's branch (a new one needs main or master)";
 }

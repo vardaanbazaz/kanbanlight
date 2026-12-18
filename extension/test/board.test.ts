@@ -522,7 +522,7 @@ test('cards: at most 500', async () => {
 /** The stored events, oldest first, without their times. */
 function stored(store: ReturnType<typeof memStore>): Array<Record<string, unknown>> {
   const a = store.get(ACTIVITY_KEY) as { events: ActivityEvent[] } | undefined;
-  return (a?.events ?? []).map(({ at: _at, ...rest }) => rest);
+  return (a?.events ?? []).map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'at')));
 }
 
 test('activity: every card, column and branch event is recorded with names only', async () => {

@@ -11,6 +11,12 @@
   },
   "main": "./dist/src/extension.js",
   "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "KanbanLight runs no Git commands until you trust this folder."
+    }
+  },
   "contributes": {
     "commands": [
       {

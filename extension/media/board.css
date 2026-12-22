@@ -1,4 +1,30 @@
-body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); padding: 12px; }
+body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); margin: 0; padding: 0; display: flex; min-height: 100vh; }
+#rail { display: flex; flex-direction: column; gap: 2px; width: 84px; flex: none; padding: 8px 4px; background: var(--vscode-sideBar-background); border-right: 1px solid var(--vscode-widget-border, transparent); }
+#rail button { background: transparent; color: var(--vscode-foreground); text-align: left; padding: 4px 8px; border-left: 2px solid transparent; border-radius: 0; opacity: 0.8; }
+#rail button:hover { background: var(--vscode-list-hoverBackground); }
+#rail button[aria-current="page"] { opacity: 1; border-left-color: var(--vscode-focusBorder); background: var(--vscode-list-inactiveSelectionBackground); }
+button:focus-visible, .card:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+#content { flex: 1; min-width: 0; padding: 12px; }
+#overview { max-width: 640px; font-size: 0.95em; }
+#overview .lede { font-size: 1.1em; font-weight: 600; margin: 0 0 12px; }
+#overview h2 { font-size: 0.95em; margin: 16px 0 4px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.8; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0 0 12px; }
+.facts dt { opacity: 0.75; }
+.facts dd { margin: 0; font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+.counts { border-collapse: collapse; min-width: 240px; }
+.counts caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+.counts th, .counts td { text-align: left; padding: 2px 12px 2px 0; border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
+.counts th { font-weight: normal; opacity: 0.75; }
+.counts .num { text-align: right; font-variant-numeric: tabular-nums; }
+.events { list-style: none; margin: 0; padding: 0; }
+.events li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); overflow-wrap: anywhere; }
+.events .when, .muted { opacity: 0.7; white-space: nowrap; }
+.empty { padding: 8px 10px; margin-bottom: 12px; border: 1px dashed var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; }
+.empty p { margin: 0 0 8px; }
+.tools { position: relative; }
+.menu { position: absolute; right: 0; top: 100%; z-index: 1; display: flex; flex-direction: column; min-width: 120px; padding: 2px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent)); border-radius: 3px; }
+.menu button { background: transparent; color: inherit; text-align: left; border-radius: 0; }
+.menu button:hover, .menu button:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
 header { display: flex; align-items: baseline; gap: 16px; }
 h1 { font-size: 1.3em; margin: 0 0 8px; }
 #branch { font-family: var(--vscode-editor-font-family); opacity: 0.85; }
@@ -10,7 +36,7 @@ h1 { font-size: 1.3em; margin: 0 0 8px; }
 .column-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap; }
 .column h2 { font-size: 0.95em; margin: 0; overflow-wrap: anywhere; }
 .column .action { font-size: 0.85em; opacity: 0.8; margin: 4px 0 8px; }
-.tools button { padding: 0 4px; font-size: 0.8em; }
+.tools .menu-button { padding: 0 6px; background: transparent; color: var(--vscode-foreground); }
 button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
 .card { background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-widget-border, transparent); border-radius: 4px; padding: 8px; margin-bottom: 8px; cursor: pointer; overflow-wrap: anywhere; }
 .card.active { border: 2px solid var(--vscode-focusBorder); }

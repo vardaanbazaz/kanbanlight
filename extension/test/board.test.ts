@@ -1,14 +1,16 @@
 // Runs against throwaway repos under /tmp/kanbanlight-test only.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { Board, BoardDeps, STORE_KEY, UNREADABLE_KEY, parseMessage, unsavedInRepo, unsavedMessage } from '../src/board';
+import { ACTIVITY_KEY, ACTIVITY_UNREADABLE_KEY, Board, BoardDeps, SECTION_KEY, STORE_KEY, UNREADABLE_KEY, parseMessage, unsavedInRepo, unsavedMessage } from '../src/board';
+import { ActivityEvent, MAX_EVENTS, ago, append } from '../src/activity';
 import { Card, actionLine, uniqueBranch } from '../src/model';
-import { branchNameFor, defaultBranch, startCard } from '../src/git';
+import { GitRunner, branchNameFor, currentBranch, defaultBranch, gitAccess, startCard } from '../src/git';
 
 const ROOT = '/tmp/kanbanlight-test';
+const GIT: GitRunner = { path: 'git', trusted: () => true };
 mkdirSync(ROOT, { recursive: true });
 process.env.GIT_CEILING_DIRECTORIES = ROOT; // A non-repo folder can never resolve to a repo above it.
 
@@ -74,7 +76,7 @@ function commitOn(dir: string, branch: string, file: string): void {
 test('success: creates kl/<slug> from main and switches to it', async () => {
   const dir = repo();
   const head = g(dir, 'rev-parse', 'HEAD');
-  assert.deepEqual(await startCard('git', dir, 'Fix login'), { ok: true, branch: 'kl/fix-login', created: true });
+  assert.deepEqual(await startCard(GIT, dir, 'Fix login'), { ok: true, branch: 'kl/fix-login', created: true });
   assert.equal(g(dir, 'branch', '--show-current').trim(), 'kl/fix-login');
   assert.equal(g(dir, 'rev-parse', 'HEAD'), head);
 });
@@ -84,7 +86,7 @@ test('base: a new card branch starts from main, not from the current branch', as
   const main = g(dir, 'rev-parse', 'main');
   commitOn(dir, 'feature', 'f.txt');
   assert.notEqual(g(dir, 'rev-parse', 'HEAD'), main);
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.deepEqual(r, { ok: true, branch: 'kl/fix-login', created: true });
   assert.equal(g(dir, 'rev-parse', 'kl/fix-login'), main);
 });
@@ -93,8 +95,8 @@ test('base: uses master when there is no main', async () => {
   const dir = repo('master');
   const master = g(dir, 'rev-parse', 'master');
   commitOn(dir, 'feature', 'f.txt');
-  assert.equal(await defaultBranch('git', dir), 'master');
-  const r = await startCard('git', dir, 'Fix login');
+  assert.equal(await defaultBranch(GIT, dir), 'master');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(r.ok, true);
   assert.equal(g(dir, 'rev-parse', 'kl/fix-login'), master);
 });
@@ -103,8 +105,8 @@ test('base: prefers main when both main and master exist', async () => {
   const dir = repo();
   const main = g(dir, 'rev-parse', 'main');
   commitOn(dir, 'master', 'm.txt');
-  assert.equal(await defaultBranch('git', dir), 'main');
-  await startCard('git', dir, 'Fix login');
+  assert.equal(await defaultBranch(GIT, dir), 'main');
+  await startCard(GIT, dir, 'Fix login');
   assert.equal(g(dir, 'rev-parse', 'kl/fix-login'), main);
 });
 
@@ -113,14 +115,14 @@ test('base: a tag named main does not replace the main branch', async () => {
   const main = g(dir, 'rev-parse', 'main');
   commitOn(dir, 'feature', 'f.txt');
   g(dir, 'tag', 'main');
-  await startCard('git', dir, 'Fix login');
+  await startCard(GIT, dir, 'Fix login');
   assert.equal(g(dir, 'rev-parse', 'kl/fix-login'), main);
 });
 
 test('blocked: neither main nor master exists', async () => {
   const dir = repo('trunk');
   const before = snapshot(dir);
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(!r.ok && r.reason, 'no-base');
   assert.match(!r.ok ? r.message : '', /no main or master/);
   assert.equal(snapshot(dir), before);
@@ -128,7 +130,7 @@ test('blocked: neither main nor master exists', async () => {
 
 test('blocked: not a Git repo', async () => {
   const dir = tmpDir();
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(r.ok, false);
   assert.equal(!r.ok && r.reason, 'not-repo');
 });
@@ -138,7 +140,7 @@ test('return: an existing kl/ branch is switched to, not recreated or moved', as
   commitOn(dir, 'kl/fix-login', 'work.txt');
   const tip = g(dir, 'rev-parse', 'kl/fix-login');
   g(dir, 'switch', '-q', 'main');
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.deepEqual(r, { ok: true, branch: 'kl/fix-login', created: false });
   assert.equal(g(dir, 'branch', '--show-current').trim(), 'kl/fix-login');
   assert.equal(g(dir, 'rev-parse', 'kl/fix-login'), tip);
@@ -147,7 +149,7 @@ test('return: an existing kl/ branch is switched to, not recreated or moved', as
 test('return: works without main or master', async () => {
   const dir = repo('trunk');
   g(dir, 'branch', 'kl/fix-login');
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.deepEqual(r, { ok: true, branch: 'kl/fix-login', created: false });
 });
 
@@ -156,7 +158,7 @@ test('return: blocked by tracked changes', async () => {
   g(dir, 'branch', 'kl/fix-login');
   writeFileSync(join(dir, 'a.txt'), 'changed\n');
   const before = snapshot(dir);
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(!r.ok && r.reason, 'dirty');
   assert.equal(snapshot(dir), before);
 });
@@ -165,7 +167,7 @@ test('blocked: unstaged change to a tracked file', async () => {
   const dir = repo();
   writeFileSync(join(dir, 'a.txt'), 'changed\n');
   const before = snapshot(dir);
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(!r.ok && r.reason, 'dirty');
   assert.equal(snapshot(dir), before);
 });
@@ -175,7 +177,7 @@ test('blocked: staged change', async () => {
   writeFileSync(join(dir, 'b.txt'), 'new\n');
   g(dir, 'add', 'b.txt');
   const before = snapshot(dir);
-  const r = await startCard('git', dir, 'Fix login');
+  const r = await startCard(GIT, dir, 'Fix login');
   assert.equal(!r.ok && r.reason, 'dirty');
   assert.equal(snapshot(dir), before);
 });
@@ -183,7 +185,7 @@ test('blocked: staged change', async () => {
 test('blocked: title with no valid branch name', async () => {
   const dir = repo();
   const before = snapshot(dir);
-  const r = await startCard('git', dir, '🚀');
+  const r = await startCard(GIT, dir, '🚀');
   assert.equal(!r.ok && r.reason, 'bad-name');
   assert.equal(snapshot(dir), before);
 });
@@ -221,7 +223,7 @@ function memStore(): BoardDeps['store'] & { raw: Map<string, string> } {
 }
 
 function load(dir: string | null, more: Partial<BoardDeps> = {}): Promise<Board> {
-  return Board.load({ gitPath: 'git', dir, store: memStore(), confirm: async () => true, ...more });
+  return Board.load({ gitPath: 'git', dir, store: memStore(), trusted: () => true, confirm: async () => true, ...more });
 }
 
 function colId(b: Board, name: string): string {
@@ -384,9 +386,9 @@ test('column action decides whether Git runs', async () => {
   await move(board, card, 'Doing');
   assert.equal(g(dir, 'branch', '--show-current').trim(), 'kl/fix-login');
   const v = await board.view();
-  assert.equal(v.columns.find((c) => c.name === 'Doing')?.actionText, 'Moving a card here creates its branch from main and switches to it');
+  assert.equal(v.columns.find((c) => c.name === 'Doing')?.actionText, "Starts the card's branch from main");
   assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'No Git action');
-  assert.match(actionLine('start', null), /needs a main or master/);
+  assert.match(actionLine('start', 'repo', null), /needs main or master/);
 });
 
 test('columns: add, rename, reorder, and the delete rules', async () => {
@@ -436,14 +438,14 @@ test('cards: deleting a card keeps its branch, and the confirmation says so', as
 test('storage: the board survives a reload; first run seeds the default board', async () => {
   const dir = repo();
   const store = memStore();
-  const a = await Board.load({ gitPath: 'git', dir, store });
+  const a = await Board.load({ gitPath: 'git', dir, store, trusted: () => true });
   assert.equal(a.data.cards.length, 0);
   assert.ok(store.raw.has(STORE_KEY));
   const card = await addCard(a, 'Fix login');
   await a.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'Line one\nLine two' });
   await move(a, card, 'In Progress');
   await a.handle({ type: 'addColumn', name: 'Blocked', action: 'none' });
-  const b = await Board.load({ gitPath: 'git', dir, store });
+  const b = await Board.load({ gitPath: 'git', dir, store, trusted: () => true });
   assert.deepEqual(b.data, a.data);
   assert.notEqual(b.data, a.data);
   assert.equal(JSON.parse(store.raw.get(STORE_KEY) as string).version, 1);
@@ -477,6 +479,8 @@ test('messages from the webview are validated', () => {
     { type: 'editColumn', columnId: 'a1', name: 'n', action: 'none' },
     { type: 'moveColumn', columnId: 'a1', delta: -1 },
     { type: 'deleteColumn', columnId: 'a1' },
+    { type: 'section', section: 'overview' },
+    { type: 'section', section: 'board' },
   ];
   for (const m of ok) assert.deepEqual(parseMessage(m), m, JSON.stringify(m));
   for (const bad of [
@@ -498,6 +502,11 @@ test('messages from the webview are validated', () => {
     { type: 'addColumn', name: 'n'.repeat(51), action: 'none' },
     { type: 'addColumn', name: 'n', action: 'merge' },
     { type: 'moveColumn', columnId: 'a1', delta: 2 },
+    { type: 'section' },
+    { type: 'section', section: 'settings' },
+    { type: 'section', section: 'Overview' },
+    { type: 'section', section: 1 },
+    { type: 'section', section: 'board', extra: true },
   ]) {
     assert.equal(parseMessage(bad), null, JSON.stringify(bad));
   }
@@ -508,4 +517,236 @@ test('cards: at most 500', async () => {
   for (let i = 0; i < 501; i++) await board.handle({ type: 'addCard', columnId: colId(board, 'Backlog'), title: `t${i}`, description: '' });
   assert.equal(board.data.cards.length, 500);
   assert.match(board.notice?.text ?? '', /at most 500 cards/);
+});
+
+/** The stored events, oldest first, without their times. */
+function stored(store: ReturnType<typeof memStore>): Array<Record<string, unknown>> {
+  const a = store.get(ACTIVITY_KEY) as { events: ActivityEvent[] } | undefined;
+  return (a?.events ?? []).map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'at')));
+}
+
+test('activity: every card, column and branch event is recorded with names only', async () => {
+  const dir = repo();
+  const store = memStore();
+  const board = await Board.load({ gitPath: 'git', dir, store, trusted: () => true, confirm: async () => true });
+  const card = await addCard(board, 'Fix login');
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description' });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '' });
+  await move(board, card, 'Review');
+  await move(board, card, 'In Progress');
+  await move(board, card, 'Review');
+  g(dir, 'switch', '-q', 'main');
+  await move(board, card, 'In Progress');
+  await board.handle({ type: 'addColumn', name: 'Blocked', action: 'none' });
+  await board.handle({ type: 'editColumn', columnId: colId(board, 'Blocked'), name: 'Blocked', action: 'start' }); // Action only.
+  await board.handle({ type: 'editColumn', columnId: colId(board, 'Blocked'), name: 'Waiting', action: 'start' });
+  await board.handle({ type: 'deleteColumn', columnId: colId(board, 'Waiting') });
+  await board.handle({ type: 'deleteCard', cardId: card.id });
+  assert.deepEqual(stored(store), [
+    { type: 'cardCreated', card: 'Fix login', column: 'To Do' },
+    { type: 'cardRenamed', from: 'Fix login', to: 'Fix sign in' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'To Do', to: 'Review' },
+    { type: 'branchCreated', branch: 'kl/fix-sign-in', card: 'Fix sign in' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'Review', to: 'In Progress' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'In Progress', to: 'Review' },
+    { type: 'branchSwitched', branch: 'kl/fix-sign-in', card: 'Fix sign in' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'Review', to: 'In Progress' },
+    { type: 'columnAdded', column: 'Blocked' },
+    { type: 'columnRenamed', from: 'Blocked', to: 'Waiting' },
+    { type: 'columnDeleted', column: 'Waiting' },
+    { type: 'cardDeleted', card: 'Fix sign in' },
+  ]);
+});
+
+test('activity: blocked Git actions are recorded with a short reason and nothing else changes', async () => {
+  const dir = repo();
+  const store = memStore();
+  let docs = [{ fsPath: join(dir, 'a.txt'), isDirty: true }];
+  const board = await Board.load({ gitPath: 'git', dir, store, trusted: () => true, openDocs: () => docs });
+  const card = await addCard(board, 'Fix login');
+  const savedBoard = store.raw.get(STORE_KEY);
+  await move(board, card, 'In Progress');
+  docs = [];
+  writeFileSync(join(dir, 'a.txt'), 'changed\n');
+  await move(board, card, 'In Progress');
+  assert.equal(store.raw.get(STORE_KEY), savedBoard);
+  const none = await load(null);
+  await move(none, await addCard(none, 'x'), 'In Progress');
+  assert.deepEqual(stored(store).slice(1), [
+    { type: 'gitBlocked', card: 'Fix login', reason: 'unsaved files' },
+    { type: 'gitBlocked', card: 'Fix login', reason: 'uncommitted changes' },
+  ]);
+  assert.deepEqual((await none.view()).overview.recent[0].text, 'Git action for "x" blocked: no folder open');
+  assert.doesNotMatch(JSON.stringify(store.get(ACTIVITY_KEY)), /a\.txt/);
+  await board.handle({ type: 'addColumn', name: 'n', action: 'none' }); // Not a Git action; refusals below are not recorded.
+  await board.handle({ type: 'deleteColumn', columnId: colId(board, 'To Do') });
+  assert.equal(stored(store).filter((e) => e.type === 'gitBlocked').length, 2);
+});
+
+test('activity: a cancelled delete records nothing and saves nothing', async () => {
+  const store = memStore();
+  const board = await Board.load({ gitPath: 'git', dir: null, store, confirm: async () => false });
+  const card = await addCard(board, 'Keep me');
+  const before = [store.raw.get(STORE_KEY), store.raw.get(ACTIVITY_KEY)];
+  await board.handle({ type: 'deleteCard', cardId: card.id });
+  assert.deepEqual([store.raw.get(STORE_KEY), store.raw.get(ACTIVITY_KEY)], before);
+  assert.equal(stored(store).length, 1);
+});
+
+test('activity: capped at 1,000 events, oldest dropped first', async () => {
+  const events: ActivityEvent[] = [];
+  for (let i = 0; i < MAX_EVENTS + 5; i++) append(events, { at: i, type: 'cardDeleted', card: `c${i}` });
+  assert.equal(events.length, MAX_EVENTS);
+  assert.equal(events[0].at, 5);
+  assert.equal(events.at(-1)?.at, MAX_EVENTS + 4);
+  const store = memStore();
+  const board = await Board.load({ gitPath: 'git', dir: null, store });
+  const id = colId(board, 'Backlog');
+  for (let i = 0; i <= MAX_EVENTS; i++) await board.handle({ type: 'editColumn', columnId: id, name: `n${i}`, action: 'none' });
+  const kept = stored(store);
+  assert.equal(kept.length, MAX_EVENTS);
+  assert.deepEqual(kept[0], { type: 'columnRenamed', from: 'n0', to: 'n1' }); // Backlog -> n0 was dropped.
+  assert.deepEqual(kept.at(-1), { type: 'columnRenamed', from: `n${MAX_EVENTS - 1}`, to: `n${MAX_EVENTS}` });
+});
+
+test('storage: activity survives a reload under the board schema version; bad activity is kept aside', async () => {
+  const store = memStore();
+  let t = 1_000;
+  const a = await Board.load({ gitPath: 'git', dir: null, store, now: () => t++ });
+  await addCard(a, 'Fix login');
+  await a.handle({ type: 'addColumn', name: 'Blocked', action: 'none' });
+  const b = await Board.load({ gitPath: 'git', dir: null, store });
+  assert.deepEqual(b.activity, a.activity);
+  assert.notEqual(b.activity, a.activity);
+  assert.deepEqual(JSON.parse(store.raw.get(ACTIVITY_KEY) as string).version, 1);
+  assert.deepEqual(b.activity.events.map((e) => e.at), [1_000, 1_001]);
+  const bad = { version: 1, events: [{ at: 1, type: 'cardDeleted', card: 'x', contents: 'secret' }] };
+  await store.update(ACTIVITY_KEY, bad);
+  const c = await Board.load({ gitPath: 'git', dir: null, store });
+  assert.deepEqual(c.data, a.data); // The board itself is untouched.
+  assert.equal(c.activity.events.length, 0);
+  assert.deepEqual(store.get(ACTIVITY_UNREADABLE_KEY), bad);
+  for (const v of [{ version: 2, events: [] }, { version: 1, events: [{ at: -1, type: 'cardDeleted', card: 'x' }] }, { version: 1, events: [{ at: 1, type: 'run', card: 'x' }] }]) {
+    await store.update(ACTIVITY_KEY, v);
+    assert.equal((await Board.load({ gitPath: 'git', dir: null, store })).activity.events.length, 0, JSON.stringify(v));
+  }
+});
+
+test('storage: a board saved before activity existed loads unchanged', async () => {
+  const store = memStore();
+  const old = await Board.load({ gitPath: 'git', dir: null, store });
+  await addCard(old, 'Old card');
+  store.raw.delete(ACTIVITY_KEY);
+  const saved = store.raw.get(STORE_KEY);
+  const b = await Board.load({ gitPath: 'git', dir: null, store });
+  assert.equal(store.raw.get(STORE_KEY), saved);
+  assert.equal(b.data.cards[0].title, 'Old card');
+  assert.equal(b.activity.events.length, 0);
+  assert.equal(b.notice, null);
+});
+
+test('overview: current card, counts per column and the last 10 events newest first', async () => {
+  const dir = repo();
+  let t = 0;
+  const board = await load(dir, { now: () => t });
+  let v = await board.view();
+  assert.equal(v.section, 'overview');
+  assert.equal(v.overview.currentCard, null);
+  assert.deepEqual(v.overview.recent, []);
+  const card = await addCard(board, 'Fix login');
+  for (let i = 0; i < 11; i++) await addCard(board, `Other ${i}`, 'Backlog');
+  t = 5 * 60_000;
+  await move(board, card, 'In Progress');
+  t = 5 * 60_000 + 3 * 3_600_000;
+  v = await board.view();
+  assert.equal(v.overview.currentCard, 'Fix login');
+  assert.deepEqual(v.overview.counts, [
+    { column: 'Backlog', count: 11 },
+    { column: 'To Do', count: 0 },
+    { column: 'In Progress', count: 1 },
+    { column: 'Review', count: 0 },
+    { column: 'Done', count: 0 },
+  ]);
+  assert.equal(v.overview.recent.length, 10);
+  assert.deepEqual(v.overview.recent.slice(0, 3), [
+    { text: 'Card "Fix login" moved from To Do to In Progress', when: '3 h ago' },
+    { text: 'Branch kl/fix-login created for "Fix login"', when: '3 h ago' },
+    { text: 'Card "Other 10" added to Backlog', when: '3 h ago' },
+  ]);
+  assert.equal(v.overview.recent[9].text, 'Card "Other 3" added to Backlog');
+  g(dir, 'switch', '-q', 'main');
+  assert.equal((await board.view()).overview.currentCard, null);
+  assert.deepEqual([ago(0, 59_000), ago(0, 60_000), ago(0, 86_400_000), ago(0, 3 * 86_400_000), ago(5, 0)], ['just now', '1 min ago', '1 day ago', '3 days ago', 'just now']);
+});
+
+test('section: remembered per workspace, even while a change runs, and defaults to Overview', async () => {
+  const store = memStore();
+  const board = await Board.load({ gitPath: 'git', dir: null, store });
+  board.busy = true;
+  await board.handle({ type: 'section', section: 'board' });
+  board.busy = false;
+  assert.equal(store.get(SECTION_KEY), 'board');
+  assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
+  await store.update(SECTION_KEY, 'settings');
+  assert.equal((await board.view()).section, 'overview');
+  assert.equal(stored(store).length, 0); // Not an activity event.
+});
+
+test('trust: Git may run only with a folder open and trusted', () => {
+  assert.equal(gitAccess(null, true), 'no-folder');
+  assert.equal(gitAccess(null, false), 'no-folder');
+  assert.equal(gitAccess('/x', false), 'untrusted');
+  assert.equal(gitAccess('/x', true), 'ok');
+});
+
+test('trust: every git call refuses in an untrusted folder and changes nothing', async () => {
+  const dir = repo();
+  const before = snapshot(dir);
+  const untrusted: GitRunner = { path: 'git', trusted: () => false };
+  await assert.rejects(startCard(untrusted, dir, 'Fix login'), /until this folder is trusted/);
+  await assert.rejects(currentBranch(untrusted, dir), /until this folder is trusted/);
+  await assert.rejects(defaultBranch(untrusted, dir), /until this folder is trusted/);
+  assert.equal(snapshot(dir), before);
+});
+
+test('trust: an untrusted board runs no Git command, blocks Start work, and refreshes once trusted', async () => {
+  const dir = repo();
+  const before = snapshot(dir);
+  // A stand-in git binary that records every call, then runs the real git.
+  const bin = join(tmpDir(), 'git-probe');
+  const calls = bin + '.calls';
+  writeFileSync(bin, `#!/bin/sh\necho "$@" >> '${calls}'\nexec git "$@"\n`);
+  chmodSync(bin, 0o755);
+  let trusted = false;
+  const board = await load(dir, { gitPath: bin, trusted: () => trusted });
+  const card = await addCard(board, 'Fix login');
+  await move(board, card, 'In Progress');
+  let v = await board.view();
+  assert.equal(columnOf(board, card), 'To Do');
+  assert.equal(card.branch, null);
+  assert.deepEqual(v.notice, { kind: 'error', text: 'Trust this folder to let KanbanLight run Git. Nothing was changed.' });
+  assert.equal(v.currentBranch, null);
+  assert.equal(v.noBranch, 'Folder not trusted');
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a trusted folder)");
+  assert.equal(v.overview.counts.find((c) => c.column === 'To Do')?.count, 1); // The Overview still works.
+  assert.match(v.overview.recent[0].text, /blocked: folder not trusted/);
+  assert.equal(existsSync(calls), false, 'no git command ran');
+  assert.equal(snapshot(dir), before);
+  trusted = true; // What onDidGrantWorkspaceTrust reports; the next view reads Git again.
+  v = await board.view();
+  assert.equal(v.currentBranch, 'main');
+  assert.equal(v.noBranch, null);
+  assert.ok(existsSync(calls));
+  await move(board, card, 'In Progress');
+  assert.equal(card.branch, 'kl/fix-login');
+});
+
+test('wording: no folder open, and a folder that is not a Git repository', async () => {
+  let v = await (await load(null)).view();
+  assert.equal(v.noBranch, 'No folder open');
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a Git repository)");
+  v = await (await load(tmpDir())).view();
+  assert.equal(v.currentBranch, null);
+  assert.equal(v.noBranch, 'Not a Git repository');
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a Git repository)");
 });

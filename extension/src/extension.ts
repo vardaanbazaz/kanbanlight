@@ -37,6 +37,7 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     gitPath: api?.git.path ?? 'git',
     dir: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null,
     store: context.workspaceState, // Per workspace, outside the repo; never written to the working tree.
+    trusted: () => vscode.workspace.isTrusted, // Asked before every Git command; no Git runs until trusted.
     openDocs,
     confirm,
   });
@@ -60,6 +61,7 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
       await post();
     }),
     p.onDidChangeViewState(() => void post()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => void post()),
     // Keep the header's branch current when it changes outside the board.
     ...(api?.repositories ?? []).map((r) => r.state.onDidChange(() => void post())),
   ];
@@ -102,9 +104,21 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <title>KanbanLight</title>
 </head>
 <body>
-<header><h1>KanbanLight</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<nav id="rail" aria-label="KanbanLight sections">
+<button type="button" data-section="overview">Overview</button>
+<button type="button" data-section="board">Board</button>
+</nav>
+<div id="content">
 <div id="notice" role="status" hidden></div>
-<main id="board"></main>
+<main id="overview" hidden>
+<h1 class="lede">Move a card and KanbanLight handles its Git branch.</h1>
+<div id="overview-body"></div>
+</main>
+<main id="board-view" hidden>
+<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<div id="board"></div>
+</main>
+</div>
 <dialog id="dialog"></dialog>
 <script nonce="${nonce}" src="${js}"></script>
 </body>

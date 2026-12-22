@@ -1,49 +1,13 @@
-// Runs against throwaway repos under /tmp/kanbanlight-test only.
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+// Runs against throwaway repos only; see helpers.ts.
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { ACTIVITY_KEY, ACTIVITY_UNREADABLE_KEY, Board, BoardDeps, SECTION_KEY, STORE_KEY, UNREADABLE_KEY, parseMessage, unsavedInRepo, unsavedMessage } from '../src/board';
+import { ACTIVITY_KEY, ACTIVITY_UNREADABLE_KEY, Board, SECTION_KEY, STORE_KEY, UNREADABLE_KEY, parseMessage, unsavedInRepo, unsavedMessage } from '../src/board';
 import { ActivityEvent, MAX_EVENTS, ago, append } from '../src/activity';
-import { Card, actionLine, uniqueBranch } from '../src/model';
+import { actionLine, uniqueBranch } from '../src/model';
 import { GitRunner, branchNameFor, currentBranch, defaultBranch, gitAccess, startCard } from '../src/git';
-
-const ROOT = '/tmp/kanbanlight-test';
-const GIT: GitRunner = { path: 'git', trusted: () => true };
-mkdirSync(ROOT, { recursive: true });
-process.env.GIT_CEILING_DIRECTORIES = ROOT; // A non-repo folder can never resolve to a repo above it.
-
-function tmpDir(): string {
-  const dir = mkdtempSync(join(ROOT, 'case-'));
-  assert.ok(dir.startsWith(ROOT + '/'));
-  return dir;
-}
-
-function g(dir: string, ...args: string[]): string {
-  assert.ok(dir.startsWith(ROOT + '/'), 'tests run git only under ' + ROOT);
-  const id = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false'];
-  return execFileSync('git', ['-C', dir, ...id, ...args], { encoding: 'utf8' });
-}
-
-function repo(base = 'main'): string {
-  const dir = tmpDir();
-  g(dir, 'init', '-q', '-b', base);
-  writeFileSync(join(dir, 'a.txt'), 'one\n');
-  g(dir, 'add', 'a.txt');
-  g(dir, 'commit', '-q', '-m', 'init');
-  return dir;
-}
-
-/** Everything a blocked move must leave untouched. */
-function snapshot(dir: string): string {
-  return [
-    g(dir, 'branch', '--show-current'),
-    g(dir, 'for-each-ref', 'refs/heads'),
-    g(dir, 'status', '--porcelain=v1'),
-    g(dir, 'rev-parse', 'HEAD'),
-  ].join('|');
-}
+import { GIT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
 
 test('branch names keep only [a-z0-9-] under kl/', () => {
   assert.equal(branchNameFor('Fix login'), 'kl/fix-login');
@@ -64,14 +28,6 @@ test('branch names keep only [a-z0-9-] under kl/', () => {
     assert.ok(name && /^kl\/[a-z0-9]+(-[a-z0-9]+)*$/.test(name), `${t} -> ${name}`);
   }
 });
-
-/** Commits a new file on a new branch, leaving that branch checked out. */
-function commitOn(dir: string, branch: string, file: string): void {
-  g(dir, 'switch', '-q', '-c', branch);
-  writeFileSync(join(dir, file), branch + '\n');
-  g(dir, 'add', file);
-  g(dir, 'commit', '-q', '-m', branch);
-}
 
 test('success: creates kl/<slug> from main and switches to it', async () => {
   const dir = repo();
@@ -211,41 +167,6 @@ test('unsaved: the message names files and caps the list', () => {
   const many = ['1', '2', '3', '4', '5', '6', '7'];
   assert.equal(unsavedMessage(many), 'Save or close these files first: 1, 2, 3, 4, 5 and 2 more. Nothing was changed.');
 });
-
-/** Workspace storage that keeps only JSON, as VS Code's Memento does, so a reload sees copies. */
-function memStore(): BoardDeps['store'] & { raw: Map<string, string> } {
-  const raw = new Map<string, string>();
-  return {
-    raw,
-    get: (k) => (raw.has(k) ? JSON.parse(raw.get(k) as string) : undefined),
-    update: async (k, v) => void raw.set(k, JSON.stringify(v)),
-  };
-}
-
-function load(dir: string | null, more: Partial<BoardDeps> = {}): Promise<Board> {
-  return Board.load({ gitPath: 'git', dir, store: memStore(), trusted: () => true, confirm: async () => true, ...more });
-}
-
-function colId(b: Board, name: string): string {
-  const c = b.data.columns.find((x) => x.name === name);
-  assert.ok(c, name);
-  return c.id;
-}
-
-async function addCard(b: Board, title: string, column = 'To Do'): Promise<Card> {
-  await b.handle({ type: 'addCard', columnId: colId(b, column), title, description: '' });
-  const card = b.data.cards.at(-1);
-  assert.ok(card && card.title === title.trim());
-  return card;
-}
-
-async function move(b: Board, card: Card, column: string): Promise<void> {
-  await b.handle({ type: 'move', cardId: card.id, columnId: colId(b, column) });
-}
-
-function columnOf(b: Board, card: Card): string | undefined {
-  return b.data.columns.find((c) => c.id === card.columnId)?.name;
-}
 
 test('board: a blocked move keeps the card in place, shows a message and assigns no branch', async () => {
   const dir = repo();
@@ -479,6 +400,8 @@ test('messages from the webview are validated', () => {
     { type: 'editColumn', columnId: 'a1', name: 'n', action: 'none' },
     { type: 'moveColumn', columnId: 'a1', delta: -1 },
     { type: 'deleteColumn', columnId: 'a1' },
+    { type: 'finishMerge' },
+    { type: 'abortMerge' },
     { type: 'section', section: 'overview' },
     { type: 'section', section: 'board' },
   ];
@@ -500,8 +423,9 @@ test('messages from the webview are validated', () => {
     { type: 'addCard', columnId: 'a1', title: 't' },
     { type: 'editCard', cardId: 'a1', title: 't', description: '', branch: 'kl/x' },
     { type: 'addColumn', name: 'n'.repeat(51), action: 'none' },
-    { type: 'addColumn', name: 'n', action: 'merge' },
+    { type: 'addColumn', name: 'n', action: 'rebase' },
     { type: 'moveColumn', columnId: 'a1', delta: 2 },
+    { type: 'abortMerge', cardId: 'a1' },
     { type: 'section' },
     { type: 'section', section: 'settings' },
     { type: 'section', section: 'Overview' },
@@ -518,12 +442,6 @@ test('cards: at most 500', async () => {
   assert.equal(board.data.cards.length, 500);
   assert.match(board.notice?.text ?? '', /at most 500 cards/);
 });
-
-/** The stored events, oldest first, without their times. */
-function stored(store: ReturnType<typeof memStore>): Array<Record<string, unknown>> {
-  const a = store.get(ACTIVITY_KEY) as { events: ActivityEvent[] } | undefined;
-  return (a?.events ?? []).map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'at')));
-}
 
 test('activity: every card, column and branch event is recorded with names only', async () => {
   const dir = repo();

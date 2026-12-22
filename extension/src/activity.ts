@@ -15,6 +15,10 @@ const FIELDS = {
   columnDeleted: ['column'],
   branchCreated: ['branch', 'card'],
   branchSwitched: ['branch', 'card'],
+  merged: ['branch', 'card'],
+  mergeConflict: ['branch', 'card'],
+  mergeFinished: ['branch', 'card'],
+  mergeAborted: ['branch', 'card'],
   gitBlocked: ['card', 'reason'],
 } as const;
 
@@ -52,6 +56,12 @@ export function parseActivity(raw: unknown): ActivityData | null {
   return raw as ActivityData;
 }
 
+/** `kl/x for "Card"`, or plain words for a merge started outside the board, which has neither. */
+function subject(e: { branch: string; card: string }): string {
+  if (!e.branch) return 'started outside the board';
+  return e.card ? `of ${e.branch} for "${e.card}"` : `of ${e.branch}`;
+}
+
 /** One event in plain words. */
 export function describe(e: ActivityEvent): string {
   switch (e.type) {
@@ -73,8 +83,16 @@ export function describe(e: ActivityEvent): string {
       return `Branch ${e.branch} created for "${e.card}"`;
     case 'branchSwitched':
       return `Switched to ${e.branch} for "${e.card}"`;
+    case 'merged':
+      return `Merge ${subject(e)} done`;
+    case 'mergeConflict':
+      return `Merge ${subject(e)} stopped: conflict`;
+    case 'mergeFinished':
+      return `Merge ${subject(e)} finished`;
+    case 'mergeAborted':
+      return `Merge ${subject(e)} aborted`;
     case 'gitBlocked':
-      return `Git action for "${e.card}" blocked: ${e.reason}`;
+      return `Git action${e.card ? ` for "${e.card}"` : ''} blocked: ${e.reason}`;
   }
 }
 

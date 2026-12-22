@@ -72,9 +72,9 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
   });
 }
 
-/** A modal the user answers with Delete or Cancel (Esc). */
-async function confirm(text: string): Promise<boolean> {
-  return (await vscode.window.showWarningMessage(text, { modal: true }, 'Delete')) === 'Delete';
+/** A modal the user answers with `button` or Cancel (Esc). */
+async function confirm(text: string, button: string): Promise<boolean> {
+  return (await vscode.window.showWarningMessage(text, { modal: true }, button)) === button;
 }
 
 /** Every open text and notebook document. Board filters to unsaved files inside the repo. */

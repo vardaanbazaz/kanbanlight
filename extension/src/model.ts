@@ -132,7 +132,7 @@ export function actionLine(action: GitAction, repo: RepoState, base: string | nu
   if (action === 'none') return 'No Git action';
   if (action === 'review') return 'Review changes, then commit';
   if (action === 'merge') return `Merges into ${base ?? 'main'}`;
-  if (repo === 'untrusted') return "Starts the card's branch (needs a trusted folder)";
-  if (repo !== 'repo') return "Starts the card's branch (needs a Git repository)";
-  return base ? `Starts the card's branch from ${base}` : "Switches to the card's branch (a new one needs main or master)";
+  if (repo === 'untrusted') return 'Needs a trusted folder';
+  if (repo !== 'repo') return 'Needs a Git repository';
+  return base ? 'Starts work on a branch' : 'Starts work, needs main branch';
 }

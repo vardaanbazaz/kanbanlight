@@ -120,6 +120,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <nav id="rail" aria-label="KanbanLight sections">
 <button type="button" data-section="overview">Overview</button>
 <button type="button" data-section="board">Board</button>
+<button type="button" data-section="branches">Branches</button>
+<button type="button" data-section="activity">Activity</button>
 </nav>
 <div id="content">
 <div id="merge" role="status" hidden>
@@ -145,6 +147,14 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </form>
 </section>
 <div id="board"></div>
+</main>
+<main id="branches" hidden>
+<h1>Branches</h1>
+<div id="branches-body"></div>
+</main>
+<main id="activity" hidden>
+<h1>Activity</h1>
+<div id="activity-body"></div>
 </main>
 </div>
 <dialog id="dialog"></dialog>

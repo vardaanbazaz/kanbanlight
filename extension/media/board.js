@@ -14,7 +14,9 @@
   const dialog = document.getElementById('dialog');
   const rail = document.getElementById('rail');
   const railButtons = Array.from(rail.querySelectorAll('button'));
-  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view') };
+  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity') };
+  const branchesBody = document.getElementById('branches-body');
+  const activityBody = document.getElementById('activity-body');
   const overviewBody = document.getElementById('overview-body');
   const mergeEl = document.getElementById('merge');
   const mergeText = document.getElementById('merge-text');
@@ -234,6 +236,63 @@
     overviewBody.replaceChildren(...parts);
   }
 
+  function renderBranches(state) {
+    const data = state.branches;
+    if (!data) {
+      branchesBody.replaceChildren(el('p', 'muted', state.noBranch === null ? 'Loading…' : state.noBranch));
+      return;
+    }
+    if (data.rows.length === 0) {
+      branchesBody.replaceChildren(el('p', 'muted', 'No kl/ branches yet.'));
+      return;
+    }
+    const list = el('ul', 'branches');
+    for (const b of data.rows) {
+      const li = el('li');
+      const info = el('div');
+      const counts = b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + data.base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
+      info.append(
+        el('code', '', b.name),
+        el('div', '', b.card === null ? 'no card' : b.card),
+        el('div', 'muted', counts),
+        el('div', 'muted', b.subject + ' · ' + b.when),
+      );
+      const actions = el('div', 'branch-actions');
+      if (b.current) actions.append(el('span', 'here', 'Current branch'));
+      else {
+        const to = button('Switch', () => send({ type: 'switchBranch', branch: b.name }));
+        to.setAttribute('aria-label', 'Switch to ' + b.name);
+        actions.append(to);
+        if (b.ahead === 0) {
+          const onBase = state.currentBranch === data.base;
+          const del = button(onBase ? 'Delete' : 'Switch to ' + data.base + ' to delete', () => send({ type: 'deleteBranch', branch: b.name }));
+          del.disabled = !onBase;
+          del.setAttribute('aria-label', del.textContent + ': ' + b.name);
+          actions.append(del);
+        }
+      }
+      li.append(info, actions);
+      list.append(li);
+    }
+    branchesBody.replaceChildren(list);
+  }
+
+  function renderActivity(events) {
+    if (events.length === 0) {
+      activityBody.replaceChildren(el('p', 'muted', 'Nothing recorded yet.'));
+      return;
+    }
+    const list = el('ol', 'events');
+    for (const e of events) {
+      const li = el('li');
+      li.append(el('span', 'what', e.text));
+      if (e.result) li.append(el('span', 'result ' + e.result, e.result));
+      li.append(el('span', 'when', e.when));
+      list.append(li);
+    }
+    activityBody.replaceChildren(list);
+  }
+
   function renderMerge(m) {
     mergeEl.hidden = !m;
     if (!m) return;
@@ -286,6 +345,8 @@
     document.body.classList.toggle('busy', waiting);
     if (section === null) show(state.section, false);
     renderOverview(state);
+    renderBranches(state);
+    renderActivity(state.activity);
     renderMerge(state.merge);
     renderReview(state);
     openMenu = null; // The board is rebuilt below, menu and all.

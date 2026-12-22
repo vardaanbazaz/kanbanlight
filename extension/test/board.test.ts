@@ -307,9 +307,9 @@ test('column action decides whether Git runs', async () => {
   await move(board, card, 'Doing');
   assert.equal(g(dir, 'branch', '--show-current').trim(), 'kl/fix-login');
   const v = await board.view();
-  assert.equal(v.columns.find((c) => c.name === 'Doing')?.actionText, "Starts the card's branch from main");
+  assert.equal(v.columns.find((c) => c.name === 'Doing')?.actionText, 'Starts work on a branch');
   assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'No Git action');
-  assert.match(actionLine('start', 'repo', null), /needs main or master/);
+  assert.match(actionLine('start', 'repo', null), /needs main branch/);
 });
 
 test('columns: add, rename, reorder, and the delete rules', async () => {
@@ -403,10 +403,14 @@ test('messages from the webview are validated', () => {
     { type: 'commit', cardId: 'a1', paths: ['a.txt', '-x', 'ü n/b'], message: 'm'.repeat(200) },
     { type: 'commit', cardId: 'a1', paths: [], message: 'm' },
     { type: 'openFile', path: 'a.txt' },
+    { type: 'switchBranch', branch: 'kl/a-2' },
+    { type: 'deleteBranch', branch: 'kl/a' },
     { type: 'finishMerge' },
     { type: 'abortMerge' },
     { type: 'section', section: 'overview' },
     { type: 'section', section: 'board' },
+    { type: 'section', section: 'branches' },
+    { type: 'section', section: 'activity' },
   ];
   for (const m of ok) assert.deepEqual(parseMessage(m), m, JSON.stringify(m));
   for (const bad of [
@@ -429,6 +433,10 @@ test('messages from the webview are validated', () => {
     { type: 'addColumn', name: 'n', action: 'rebase' },
     { type: 'moveColumn', columnId: 'a1', delta: 2 },
     { type: 'abortMerge', cardId: 'a1' },
+    { type: 'switchBranch', branch: 'main' },
+    { type: 'deleteBranch', branch: 'kl/../x' },
+    { type: 'deleteBranch', branch: '-D' },
+    { type: 'switchBranch', branch: 'kl/' + 'a'.repeat(250) },
     { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: '  ' },
     { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: 'm'.repeat(201) },
     { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: 'one\ntwo' },
@@ -657,7 +665,7 @@ test('trust: an untrusted board runs no Git command, blocks Start work, and refr
   assert.deepEqual(v.notice, { kind: 'error', text: 'Trust this folder to let KanbanLight run Git. Nothing was changed.' });
   assert.equal(v.currentBranch, null);
   assert.equal(v.noBranch, 'Folder not trusted');
-  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a trusted folder)");
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'Needs a trusted folder');
   assert.equal(v.overview.counts.find((c) => c.column === 'To Do')?.count, 1); // The Overview still works.
   assert.match(v.overview.recent[0].text, /blocked: folder not trusted/);
   assert.equal(existsSync(calls), false, 'no git command ran');
@@ -674,9 +682,9 @@ test('trust: an untrusted board runs no Git command, blocks Start work, and refr
 test('wording: no folder open, and a folder that is not a Git repository', async () => {
   let v = await (await load(null)).view();
   assert.equal(v.noBranch, 'No folder open');
-  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a Git repository)");
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'Needs a Git repository');
   v = await (await load(tmpDir())).view();
   assert.equal(v.currentBranch, null);
   assert.equal(v.noBranch, 'Not a Git repository');
-  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, "Starts the card's branch (needs a Git repository)");
+  assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'Needs a Git repository');
 });

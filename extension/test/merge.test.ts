@@ -1,4 +1,5 @@
 // The Git layer beyond starting a branch: commit, merge, conflicts, branch deletion. Throwaway repos only.
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -6,7 +7,8 @@ import * as assert from 'node:assert/strict';
 import { Board, BoardDeps, MERGE_KEY, OpenDoc, STORE_KEY } from '../src/board';
 import { GitRunner, aheadBehind, allowed, cardBranches, changedFiles, commitPaths, deleteBranch, git, mergeBranch, startCard } from '../src/git';
 import { Card, parseMerge } from '../src/model';
-import { GIT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
+import { result } from '../src/activity';
+import { GIT, ROOT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
 
 const BUSY = 'A merge is in progress. Finish or abort it first. Nothing was changed.';
 const current = (dir: string): string => g(dir, 'branch', '--show-current').trim();
@@ -526,9 +528,78 @@ test('branches: listed with their last commit; only a merged, not current one is
   assert.equal(snapshot(dir), before);
   g(dir, 'switch', '-q', 'kl/merged');
   assert.equal(await reason('kl/merged'), 'current-branch');
+  g(dir, 'switch', '-q', 'kl/open');
+  assert.equal(await reason('kl/merged'), 'not-on-base');
   g(dir, 'switch', '-q', 'main');
   assert.equal(await reason('kl/merged'), false);
   assert.deepEqual((await cardBranches(GIT, dir)).map((b) => b.name), ['kl/open']);
+});
+
+test('branches page: rows, switch, and delete only from main; the card loses just its branch', async () => {
+  const asked: string[] = [];
+  let answer = false;
+  const { dir, board, card, store } = await setup((d) => commit(d, 'b.txt', 'new\n'), undefined, { confirm: async (t) => (asked.push(t), answer) });
+  assert.equal((await board.view()).branches, null); // Git is read for them only while the page is shown.
+  await board.handle({ type: 'section', section: 'branches' });
+  g(dir, 'branch', 'kl/loose', 'main');
+  const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);
+  assert.deepEqual(await rows(), [
+    ['kl/fix-login', 'Fix login', 1, 0, true, 'change b.txt'],
+    ['kl/loose', null, 0, 0, false, 'init'],
+  ]);
+  const before = snapshot(dir);
+  await board.handle({ type: 'deleteBranch', branch: 'kl/loose' }); // Not on main: no question, no delete.
+  assert.equal(board.notice?.text, 'Switch to main to delete kl/loose. Nothing was changed.');
+  await board.handle({ type: 'switchBranch', branch: 'kl/gone' });
+  assert.match(board.notice?.text ?? '', /no longer exists/);
+  writeFileSync(join(dir, 'a.txt'), 'dirty\n');
+  await board.handle({ type: 'switchBranch', branch: 'kl/loose' });
+  assert.match(board.notice?.text ?? '', /uncommitted changes/);
+  g(dir, 'restore', 'a.txt');
+  assert.equal(snapshot(dir), before);
+  assert.deepEqual(asked, []);
+
+  await board.handle({ type: 'switchBranch', branch: 'kl/loose' });
+  assert.equal(current(dir), 'kl/loose');
+  g(dir, 'switch', '-q', 'main');
+  g(dir, 'merge', '-q', '--no-ff', '-m', 'm', 'kl/fix-login');
+  await board.handle({ type: 'deleteBranch', branch: 'kl/fix-login' }); // Cancelled.
+  assert.equal(card.branch, 'kl/fix-login');
+  answer = true;
+  await board.handle({ type: 'deleteBranch', branch: 'kl/fix-login' });
+  assert.equal(asked.at(-1), 'Delete the branch kl/fix-login? The card "Fix login" is kept.');
+  assert.equal(card.branch, null);
+  assert.equal(board.data.cards.length, 1);
+  assert.equal((JSON.parse(store.raw.get(STORE_KEY) as string) as { cards: Card[] }).cards[0].branch, null);
+  assert.deepEqual(stored(store).at(-1), { type: 'branchDeleted', branch: 'kl/fix-login', card: 'Fix login' });
+
+  const log = (await board.view()).activity;
+  assert.deepEqual([log[0].text, log[0].result], ['Branch kl/fix-login of "Fix login" deleted', 'done']);
+  assert.equal(log.at(-1)?.result, null); // Creating the card ran no Git.
+  assert.ok(log.some((e) => e.result === 'blocked' && /blocked: uncommitted changes/.test(e.text)));
+  assert.equal(result({ at: 0, type: 'gitBlocked', card: '', reason: 'git error' }), 'failed');
+  assert.equal(result({ at: 0, type: 'mergeConflict', card: '', branch: 'kl/x' }), 'failed');
+});
+
+test('test-repo script: a new repo each time; diverge makes a conflict without touching the open folder', async () => {
+  const script = join(__dirname, '../../scripts/test-repo.mjs');
+  const run = (...args: string[]): string => execFileSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: ROOT }, stdio: 'pipe' });
+  const path = (out: string): string => /^Repo: (.+)$/m.exec(out)?.[1] ?? '';
+  const dir = path(run());
+  assert.ok(dir.startsWith(ROOT + '/kl-test-'));
+  assert.notEqual(path(run()), dir);
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8').split('\n').length, 6);
+  assert.throws(() => run('diverge', dir), /Switch the test repo to a card branch first/); // main is checked out.
+  assert.throws(() => run('diverge', repo()), /not a repo made by this script/);
+  g(dir, 'switch', '-q', '-c', 'kl/x');
+  writeFileSync(join(dir, 'a.txt'), 'on the card\n');
+  g(dir, 'commit', '-q', '-am', 'card');
+  const before = snapshot(dir).split('|').filter((_, i) => i !== 1); // All but the refs.
+  run('diverge', dir);
+  assert.deepEqual(snapshot(dir).split('|').filter((_, i) => i !== 1), before);
+  assert.equal(g(dir, 'worktree', 'list').trim().split('\n').length, 1);
+  const r = await mergeBranch(GIT, dir, 'kl/x', async () => {});
+  assert.equal(!r.ok && r.reason, 'conflict');
 });
 
 test('merge record: storage is validated like the board', () => {

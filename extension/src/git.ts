@@ -77,6 +77,7 @@ export type Reason =
   | 'not-merging'
   | 'not-merged'
   | 'current-branch'
+  | 'not-on-base'
   | 'no-files'
   | 'bad-path'
   | 'other-staged'
@@ -90,7 +91,7 @@ export type StartResult = { ok: true; branch: string; created: boolean } | Refus
 
 const no = (reason: Reason, message: string): Refusal => ({ ok: false, reason, message });
 export const MERGING = no('merging', 'A merge is in progress. Finish or abort it first. Nothing was changed.');
-const DIRTY = no('dirty', 'You have uncommitted changes. Commit them first, then move the card again. Nothing was changed.');
+const DIRTY = no('dirty', 'You have uncommitted changes. Commit them first, then try again. Nothing was changed.');
 const NO_STATUS = no('git-error', 'Could not read git status. Nothing was changed.');
 
 /** Branches a new card branch may start from, in order of preference. */
@@ -437,6 +438,8 @@ export async function deleteBranch(runner: GitRunner, dir: string, branch: strin
   if ((await currentBranch(runner, dir)) === branch) return no('current-branch', `${branch} is the current branch. Switch away first. Nothing was changed.`);
   const base = await defaultBranch(runner, dir);
   if (!base) return no('no-base', 'This repository has no main or master branch to compare with. Nothing was changed.');
+  // `branch -d` judges "merged" from the checked-out commit, so it runs only on the default branch.
+  if ((await currentBranch(runner, dir)) !== base) return no('not-on-base', `Switch to ${base} to delete ${branch}. Nothing was changed.`);
   // Our own check first: `branch -d` alone would accept a branch merged only into its upstream.
   const count = await aheadBehind(runner, dir, base, branch);
   if (!count || count.ahead > 0) return no('not-merged', `${branch} is not merged into ${base}. Nothing was changed.`);

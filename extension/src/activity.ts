@@ -20,6 +20,7 @@ const FIELDS = {
   mergeConflict: ['branch', 'card'],
   mergeFinished: ['branch', 'card'],
   mergeAborted: ['branch', 'card'],
+  branchDeleted: ['branch', 'card'],
   gitBlocked: ['card', 'reason'],
 } as const;
 
@@ -57,6 +58,18 @@ export function parseActivity(raw: unknown): ActivityData | null {
   return raw as ActivityData;
 }
 
+/** Block reasons that mean Git itself ran and did not succeed. */
+const FAILED = ['git error', 'git took too long'];
+const GIT_EVENTS: readonly EventType[] = ['branchCreated', 'branchSwitched', 'committed', 'merged', 'mergeFinished', 'mergeAborted', 'branchDeleted'];
+export type Result = 'done' | 'blocked' | 'failed';
+
+/** How a Git event ended; null for events that ran no Git. A merge that stopped on a conflict did not succeed. */
+export function result(e: ActivityEvent): Result | null {
+  if (e.type === 'gitBlocked') return FAILED.includes(e.reason) ? 'failed' : 'blocked';
+  if (e.type === 'mergeConflict') return 'failed';
+  return GIT_EVENTS.includes(e.type) ? 'done' : null;
+}
+
 /** `kl/x for "Card"`, or plain words for a merge started outside the board, which has neither. */
 function subject(e: { branch: string; card: string }): string {
   if (!e.branch) return 'started outside the board';
@@ -83,7 +96,9 @@ export function describe(e: ActivityEvent): string {
     case 'branchCreated':
       return `Branch ${e.branch} created for "${e.card}"`;
     case 'branchSwitched':
-      return `Switched to ${e.branch} for "${e.card}"`;
+      return e.card ? `Switched to ${e.branch} for "${e.card}"` : `Switched to ${e.branch}`;
+    case 'branchDeleted':
+      return e.card ? `Branch ${e.branch} of "${e.card}" deleted` : `Branch ${e.branch} deleted`;
     case 'committed':
       return `Commit on ${e.branch} for "${e.card}"`;
     case 'merged':
@@ -95,7 +110,7 @@ export function describe(e: ActivityEvent): string {
     case 'mergeAborted':
       return `Merge ${subject(e)} aborted`;
     case 'gitBlocked':
-      return `Git action${e.card ? ` for "${e.card}"` : ''} blocked: ${e.reason}`;
+      return `Git action${e.card ? ` for "${e.card}"` : ''} ${result(e)}: ${e.reason}`;
   }
 }
 

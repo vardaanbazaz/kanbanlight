@@ -3,7 +3,7 @@
 // directly.
 import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { ActivityData, ActivityEvent, EventFields, EventType, ago, append, describe, parseActivity } from './activity';
+import { ActivityData, ActivityEvent, EventFields, EventType, Result, ago, append, describe, parseActivity, result } from './activity';
 import {
   GitRunner,
   MERGING,
@@ -13,11 +13,13 @@ import {
   aheadBehind,
   branchExists,
   branchNameFor,
+  cardBranches,
   changedFiles,
   commitPaths,
   conflictedFiles,
   currentBranch,
   defaultBranch,
+  deleteBranch,
   finishMerge,
   gitAccess,
   mergeBranch,
@@ -27,7 +29,7 @@ import {
   repoRoot,
   startBranch,
 } from './git';
-import { BoardData, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, MAX_FILES, MergeRecord, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, parseMerge, uniqueBranch } from './model';
+import { BoardData, CARD_BRANCH, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, MAX_FILES, MergeRecord, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, parseMerge, uniqueBranch } from './model';
 
 export interface Notice {
   kind: 'ok' | 'error';
@@ -48,6 +50,21 @@ export interface BoardView {
   busy: boolean;
   section: Section;
   overview: Overview;
+  /** The whole log, newest first. `result` is null for events that ran no Git. */
+  activity: Array<{ text: string; when: string; result: Result | null }>;
+  /** Read only while the Branches page is the one shown; null otherwise, or when there is no repository. */
+  branches: { base: string | null; rows: BranchRow[] } | null;
+}
+
+export interface BranchRow {
+  name: string;
+  card: string | null;
+  /** Commits against the default branch; null when there is none. */
+  ahead: number | null;
+  behind: number | null;
+  subject: string;
+  when: string;
+  current: boolean;
 }
 
 /** The Review panel: shown while the current branch belongs to a card in a review column. */
@@ -63,7 +80,7 @@ export interface Review {
   base: string | null;
 }
 
-export const SECTIONS = ['overview', 'board'] as const;
+export const SECTIONS = ['overview', 'board', 'branches', 'activity'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** What the Overview shows: the card owning the current branch, card counts, the latest events. */
@@ -88,6 +105,7 @@ const BLOCKED: Record<Reason, string> = {
   'not-merging': 'no merge in progress',
   'not-merged': 'branch not merged',
   'current-branch': 'current branch',
+  'not-on-base': 'not on the default branch',
   'no-files': 'no file ticked',
   'bad-path': 'file not changed',
   'other-staged': 'other files staged',
@@ -109,6 +127,8 @@ export type InboundMessage =
   | { type: 'deleteColumn'; columnId: string }
   | { type: 'commit'; cardId: string; paths: string[]; message: string }
   | { type: 'openFile'; path: string }
+  | { type: 'switchBranch'; branch: string }
+  | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
   | { type: 'abortMerge' }
   | { type: 'section'; section: Section };
@@ -125,6 +145,8 @@ const filePath: Check = (v) => typeof v === 'string' && v.length > 0 && v.length
 const filePaths: Check = (v) => Array.isArray(v) && v.length <= MAX_FILES && v.every(filePath);
 const message: Check = (v) => isName(v, LIMITS.message) && !/\p{Cc}/u.test(v); // One line, no control characters.
 
+const cardBranch: Check = (v) => typeof v === 'string' && v.length <= 250 && CARD_BRANCH.test(v);
+
 /** The fields each message type must have, exactly; any other field rejects the message. */
 const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   ready: {},
@@ -138,6 +160,8 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   deleteColumn: { columnId: id },
   commit: { cardId: id, paths: filePaths, message },
   openFile: { path: filePath },
+  switchBranch: { branch: cardBranch },
+  deleteBranch: { branch: cardBranch },
   finishMerge: {},
   abortMerge: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
@@ -276,6 +300,9 @@ export class Board {
     const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
     const stored = this.deps.store.get(SECTION_KEY);
+    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
+    const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
+    const branches = dir && repo === 'repo' && section === 'branches' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
@@ -286,16 +313,32 @@ export class Board {
       review,
       notice: this.notice,
       busy: this.busy,
-      section: (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview',
+      section,
+      activity,
+      branches,
       overview: {
         currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
         counts: this.data.columns.map((c) => ({ column: c.name, count: this.data.cards.filter((x) => x.columnId === c.id).length })),
-        recent: this.activity.events
-          .slice(-RECENT)
-          .reverse()
-          .map((e) => ({ text: describe(e), when: ago(e.at, now) })),
+        recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
       },
     };
+  }
+
+  private async branchRows(dir: string, current: string | null, base: string | null, now: number): Promise<BranchRow[]> {
+    const rows: BranchRow[] = [];
+    for (const b of await cardBranches(this.git, dir)) {
+      const count = base ? await aheadBehind(this.git, dir, base, b.name) : null;
+      rows.push({
+        name: b.name,
+        card: this.data.cards.find((c) => c.branch === b.name)?.title ?? null,
+        ahead: count?.ahead ?? null,
+        behind: count?.behind ?? null,
+        subject: b.subject,
+        when: ago(b.at, now),
+        current: b.name === current,
+      });
+    }
+    return rows;
   }
 
   private now(): number {
@@ -387,6 +430,10 @@ export class Board {
         return !!card && this.commit(card, m.paths, m.message.trim());
       case 'openFile':
         return this.openFile(m.path);
+      case 'switchBranch':
+        return this.switchTo(m.branch);
+      case 'deleteBranch':
+        return this.remove(m.branch);
       case 'finishMerge':
         return this.finish();
       case 'abortMerge':
@@ -485,6 +532,46 @@ export class Board {
     this.log(r.created ? 'branchCreated' : 'branchSwitched', { branch: r.branch, card: card.title });
     this.place(card, col);
     this.notice = { kind: 'ok', text: `${r.created ? 'Created and switched to' : 'Switched to existing branch'} ${r.branch}.` };
+    return true;
+  }
+
+  private cardOf(branch: string): Card | undefined {
+    return this.data.cards.find((c) => c.branch === branch);
+  }
+
+  /** The Branches page's Switch: the same checks as starting work, and only to a branch that exists. */
+  private async switchTo(branch: string): Promise<boolean> {
+    const card = this.cardOf(branch)?.title ?? '';
+    const root = await this.ready(card);
+    if (!root) return false;
+    // startBranch would create a missing branch.
+    if (!(await branchExists(this.git, root, branch))) return this.blocked(card, BLOCKED['no-branch'], `The branch ${branch} no longer exists. Nothing was changed.`);
+    const r = await startBranch(this.git, root, branch);
+    if (!r.ok) return this.refused(card, r);
+    this.log('branchSwitched', { branch, card });
+    this.notice = { kind: 'ok', text: `Switched to existing branch ${branch}.` };
+    return false;
+  }
+
+  /** The Branches page's Delete. A card that used the branch stays, without it. */
+  private async remove(branch: string): Promise<boolean> {
+    const card = this.cardOf(branch);
+    const title = card?.title ?? '';
+    const root = await this.ready(title);
+    if (!root) return false;
+    const base = await defaultBranch(this.git, root);
+    // Ask only when the delete can go ahead; deleteBranch checks all of this again afterwards.
+    if (base && (await currentBranch(this.git, root)) === base) {
+      const kept = card ? ` The card "${title}" is kept.` : '';
+      if (!(await this.confirm(`Delete the branch ${branch}?${kept}`, 'Delete'))) return false;
+      if (!(await this.ready(title))) return false;
+    }
+    const r = await deleteBranch(this.git, root, branch);
+    if (!r.ok) return this.refused(title, r);
+    this.log('branchDeleted', { branch, card: title });
+    this.notice = { kind: 'ok', text: `Deleted ${branch}.` };
+    if (!card) return false;
+    card.branch = null;
     return true;
   }
 

@@ -166,13 +166,13 @@ A separate package in `extension/`. It shares no code with `src/` or `cli/`. The
    - `commit` message: `Board:commit` → `Board:onOwnBranch` → `git.ts:commitPaths` (every path in a fresh `git status`, nothing else staged, then `add -- <files>` and `commit -m`).
    - `openFile` message: `Board:openFile` (path in a fresh `git status`) → `extension.ts:openFile` (diff against HEAD, the file itself when HEAD has none, HEAD's copy when it was deleted).
 
-   Action `merge` (`Board:merge`; the page has no buttons for it yet):
+   Action `merge` (`Board:merge`):
    - `git.ts:planMerge` (reads only: no merge in progress, the card has a branch that exists, `main` or `master` exists, no tag shares the branch's name, no tracked changes, `rev-list` ahead count). A branch with nothing to merge moves the card and changes nothing in Git.
    - `BoardDeps.confirm` ("Merge kl/... into main?"), then `Board:ready` again, then `git.ts:mergeBranch`: `planMerge` again, `kanbanlight.merge` saved (card, target column, branch, commit), `switch <default>`, `merge --no-ff -m`. Success clears the record and moves the card.
-   - Conflict: the merge stays in progress, the conflicted files are added to the record and the card stays. If Git refuses before starting, the earlier card branch is checked out again.
+   - Conflict: the merge stays in progress, the conflicted files are added to the record, the first 10 open beside the board (`Board:openConflicts` → `extension.ts:openFile`) and the card stays. If Git refuses before starting, the earlier card branch is checked out again.
    - `finishMerge` message: `Board:finish` → `git.ts:finishMerge` (refuses while a conflicted file has marker lines; then `add -- <files>` and `commit -m` with the text of `MERGE_MSG`), then the card moves.
    - `abortMerge` message: `Board:abort` → confirm → `git.ts:abortMerge` (`merge --abort`, then `switch` to the card's branch).
-   - `Board:view` reads `MERGE_HEAD` and the conflicted files every time. The record names the card only while its commit equals `MERGE_HEAD`, so a merge started in a terminal shows without a card.
+   - `Board:view` reads `MERGE_HEAD` and the conflicted files every time. The record names the card only while its commit equals `MERGE_HEAD`, so a merge started in a terminal shows without a card. `board.js:renderMerge` shows it as a banner on every page, with "Finish merge" and "Abort merge".
 
    `git.ts:cardBranches` and `deleteBranch` exist and are tested; nothing in the board calls them yet.
 6. The header branch, the active card and each column's base branch (`git.ts:currentBranch`, `git.ts:defaultBranch`) are re-read after each message, when the panel's view state changes, when a Git extension repository reports a state change, and on `vscode.workspace.onDidGrantWorkspaceTrust`. `Board:view` reads them only when `git.ts:gitAccess` says `ok`.

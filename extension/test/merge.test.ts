@@ -383,6 +383,45 @@ test('finish: a conflicted file deleted as the fix is committed as deleted', asy
   assert.equal(g(dir, 'ls-files'), '');
 });
 
+test('conflict: the conflicted files open, at most 10, and a failure to open one loses nothing', async () => {
+  const names = Array.from({ length: 12 }, (_, i) => `f${String(i).padStart(2, '0')}.txt`);
+  const write = (text: string) => (d: string): void => {
+    for (const f of names) writeFileSync(join(d, f), text);
+    commit(d, 'z.txt', text);
+    g(d, 'add', '.');
+    g(d, 'commit', '-q', '-m', 'many');
+  };
+  const opened: string[] = [];
+  const openFile = async (p: string, how: string): Promise<void> => {
+    opened.push(`${how} ${p}`);
+    throw new Error('editor closed'); // A file that will not open must not lose the merge.
+  };
+  const { dir, board, card } = await setup(write('branch\n'), write('main\n'), { openFile });
+  await move(board, card, 'Done');
+  assert.deepEqual(opened, names.slice(0, 10).map((f) => `conflict ${join(dir, f)}`));
+  assert.equal((await board.view()).merge?.conflicts, 13);
+  assert.match(board.notice?.text ?? '', /in 13 files: f00\.txt, .* and 8 more\. Fix them and finish the merge, or abort it\./);
+
+  opened.length = 0;
+  const gone = await setup((d) => (commit(d, 'a.txt', null), commit(d, 'n.txt', 'branch\n')), (d) => (commit(d, 'a.txt', 'main\n'), commit(d, 'n.txt', 'main\n')), { openFile });
+  g(gone.dir, 'switch', '-q', 'main');
+  await move(gone.board, gone.card, 'Done');
+  assert.deepEqual(opened, ['a.txt', 'n.txt'].map((f) => `conflict ${join(gone.dir, f)}`)); // Git keeps main's edited a.txt on disk.
+});
+
+test('conflict: after an abort the same card can be merged again and finished', async () => {
+  const { dir, board, card, store } = await conflicting();
+  await move(board, card, 'Done');
+  await board.handle({ type: 'abortMerge' });
+  await move(board, card, 'Done');
+  writeFileSync(join(dir, 'a.txt'), 'both\n');
+  await board.handle({ type: 'finishMerge' });
+  assert.equal(columnOf(board, card), 'Done');
+  assert.equal(current(dir), 'main');
+  assert.equal(g(dir, 'rev-parse', '--verify', 'kl/fix-login').trim().length, 40); // The branch is kept.
+  assert.deepEqual(stored(store).slice(-5).map((e) => e.type), ['mergeConflict', 'mergeAborted', 'mergeConflict', 'mergeFinished', 'cardMoved']);
+});
+
 test('abort: declining the question keeps the merge', async () => {
   let answer = true;
   const { board, card } = await conflicting({ confirm: async () => answer });

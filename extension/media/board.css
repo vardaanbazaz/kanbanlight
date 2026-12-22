@@ -31,6 +31,9 @@ h1 { font-size: 1.3em; margin: 0 0 8px; }
 #notice { padding: 6px 10px; margin: 8px 0; border-radius: 4px; }
 #notice.error { background: var(--vscode-inputValidation-errorBackground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
 #notice.ok { background: var(--vscode-inputValidation-infoBackground); border: 1px solid var(--vscode-inputValidation-infoBorder); }
+#merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; margin: 8px 0; border-radius: 4px; background: var(--vscode-inputValidation-warningBackground); border: 1px solid var(--vscode-inputValidation-warningBorder); }
+#merge[hidden] { display: none; }
+#merge-text { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
 #review { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; }
 #review h2 { font-size: 1em; margin: 0; overflow-wrap: anywhere; }
 #review p { margin: 4px 0 8px; }

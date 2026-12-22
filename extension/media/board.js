@@ -16,6 +16,8 @@
   const railButtons = Array.from(rail.querySelectorAll('button'));
   const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view') };
   const overviewBody = document.getElementById('overview-body');
+  const mergeEl = document.getElementById('merge');
+  const mergeText = document.getElementById('merge-text');
   const reviewEl = document.getElementById('review');
   const reviewTitle = document.getElementById('review-title');
   const reviewInfo = document.getElementById('review-info');
@@ -232,6 +234,14 @@
     overviewBody.replaceChildren(...parts);
   }
 
+  function renderMerge(m) {
+    mergeEl.hidden = !m;
+    if (!m) return;
+    const n = m.conflicts;
+    const what = n === 0 ? 'A merge is not finished yet' : 'Merge conflict in ' + n + (n === 1 ? ' file' : ' files');
+    mergeText.textContent = what + (m.card === null ? '' : ': ' + m.card);
+  }
+
   function renderReview(state) {
     const r = state.review;
     const committed = committing && !state.busy && !!state.notice && state.notice.kind === 'ok';
@@ -276,6 +286,7 @@
     document.body.classList.toggle('busy', waiting);
     if (section === null) show(state.section, false);
     renderOverview(state);
+    renderMerge(state.merge);
     renderReview(state);
     openMenu = null; // The board is rebuilt below, menu and all.
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
@@ -335,6 +346,8 @@
     e.preventDefault();
     railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
   });
+  document.getElementById('merge-finish').addEventListener('click', () => send({ type: 'finishMerge' }));
+  document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();

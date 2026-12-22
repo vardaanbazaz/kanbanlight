@@ -81,10 +81,11 @@ async function confirm(text: string, button: string): Promise<boolean> {
 }
 
 /** Shows a changed file beside the board. Without the Git extension there is no HEAD copy, so the file just opens. */
-async function openFile(api: GitApi | undefined, fsPath: string, how: 'diff' | 'file' | 'deleted'): Promise<void> {
+async function openFile(api: GitApi | undefined, fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict'): Promise<void> {
   const uri = vscode.Uri.file(fsPath);
-  const options = { viewColumn: vscode.ViewColumn.Beside };
-  if (how === 'file' || !api) await vscode.commands.executeCommand('vscode.open', uri, options);
+  // Several conflicted files open at once: keep a tab for each, and all of them in the one column beside the board.
+  const options = { viewColumn: vscode.ViewColumn.Beside, preview: how !== 'conflict', preserveFocus: how === 'conflict' };
+  if (how === 'file' || how === 'conflict' || !api) await vscode.commands.executeCommand('vscode.open', uri, options);
   else if (how === 'deleted') await vscode.commands.executeCommand('vscode.open', api.toGitUri(uri, 'HEAD'), options);
   else await vscode.commands.executeCommand('vscode.diff', api.toGitUri(uri, 'HEAD'), uri, `${path.basename(fsPath)} (HEAD ↔ Working Tree)`, options);
 }
@@ -121,6 +122,11 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <button type="button" data-section="board">Board</button>
 </nav>
 <div id="content">
+<div id="merge" role="status" hidden>
+<span id="merge-text"></span>
+<button id="merge-finish" type="button">Finish merge</button>
+<button id="merge-abort" type="button">Abort merge</button>
+</div>
 <div id="notice" role="status" hidden></div>
 <main id="overview" hidden>
 <h1 class="lede">Move a card and KanbanLight handles its Git branch.</h1>

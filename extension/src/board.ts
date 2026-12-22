@@ -74,6 +74,8 @@ export interface Overview {
 }
 
 export const RECENT = 10;
+/** Conflicted files opened for the user when a merge stops; the notice names them. */
+const MAX_OPENED = 10;
 
 /** The short reason a Git action was blocked, as the activity record keeps it. */
 const BLOCKED: Record<Reason, string> = {
@@ -214,8 +216,11 @@ export interface BoardDeps {
   openDocs?: () => readonly OpenDoc[];
   /** Asks the user to confirm with a button named `button`; resolves true to go ahead. */
   confirm?: (text: string, button: string) => Promise<boolean>;
-  /** Shows a changed file: a diff against HEAD, the file itself when HEAD has none, or HEAD's copy when it was deleted. */
-  openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted') => Promise<void>;
+  /**
+   * Shows a changed file: a diff against HEAD, the file itself when HEAD has none, HEAD's copy when it
+   * was deleted, or a conflicted file to edit.
+   */
+  openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict') => Promise<void>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
@@ -579,10 +584,17 @@ export class Board {
     if (r.reason === 'conflict' && record) {
       await this.deps.store.update(MERGE_KEY, { ...(record as MergeRecord), files: (r.files ?? []).slice(0, MAX_FILES) });
       this.log('mergeConflict', { branch, card: card.title });
+      await this.openConflicts(root, r.files ?? []);
       return this.fail(`${r.message} Fix them and finish the merge, or abort it.`);
     }
     if (record && !(await mergeHead(this.git, root))) await this.clearMerge();
     return this.refused(card.title, r);
+  }
+
+  /** Opens the conflicted files that exist on disk, at most MAX_OPENED. The banner is there even if one does not open. */
+  private async openConflicts(root: string, files: readonly string[]): Promise<void> {
+    const present = files.map((f) => path.join(root, f)).filter((f) => existsSync(f));
+    for (const f of present.slice(0, MAX_OPENED)) await this.deps.openFile?.(f, 'conflict').catch(() => undefined);
   }
 
   /** Commits the merge in progress once its conflicts are fixed, then moves its card, if it has one. */

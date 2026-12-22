@@ -1,11 +1,35 @@
 // Board state and every change to it. The extension host owns this state and saves it in workspace
 // storage; the webview only renders it and asks for changes. No `vscode` import, so the tests drive it
 // directly.
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { ActivityData, ActivityEvent, EventFields, EventType, ago, append, describe, parseActivity } from './activity';
-import { GitRunner, StartResult, branchExists, branchNameFor, currentBranch, defaultBranch, gitAccess, repoRoot, startBranch } from './git';
-import { BoardData, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, uniqueBranch } from './model';
+import { ActivityData, ActivityEvent, EventFields, EventType, Result, ago, append, describe, parseActivity, result } from './activity';
+import {
+  GitRunner,
+  MERGING,
+  Reason,
+  Refusal,
+  abortMerge,
+  aheadBehind,
+  branchExists,
+  branchNameFor,
+  cardBranches,
+  changedFiles,
+  commitPaths,
+  conflictedFiles,
+  currentBranch,
+  defaultBranch,
+  deleteBranch,
+  finishMerge,
+  gitAccess,
+  mergeBranch,
+  mergeHead,
+  nameFiles,
+  planMerge,
+  repoRoot,
+  startBranch,
+} from './git';
+import { BoardData, CARD_BRANCH, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, MAX_FILES, MergeRecord, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, parseMerge, uniqueBranch } from './model';
 
 export interface Notice {
   kind: 'ok' | 'error';
@@ -19,13 +43,44 @@ export interface BoardView {
   currentBranch: string | null;
   /** Why currentBranch is null ('No folder open', 'Folder not trusted', 'Not a Git repository'); null when it is not. */
   noBranch: string | null;
+  /** The merge in progress, whoever started it: its card's title (null if not from the board) and how many files conflict. */
+  merge: { card: string | null; conflicts: number } | null;
+  review: Review | null;
   notice: Notice | null;
   busy: boolean;
   section: Section;
   overview: Overview;
+  /** The whole log, newest first. `result` is null for events that ran no Git. */
+  activity: Array<{ text: string; when: string; result: Result | null }>;
+  /** Read only while the Branches page is the one shown; null otherwise, or when there is no repository. */
+  branches: { base: string | null; rows: BranchRow[] } | null;
 }
 
-export const SECTIONS = ['overview', 'board'] as const;
+export interface BranchRow {
+  name: string;
+  card: string | null;
+  /** Commits against the default branch; null when there is none. */
+  ahead: number | null;
+  behind: number | null;
+  subject: string;
+  when: string;
+  current: boolean;
+}
+
+/** The Review panel: shown while the current branch belongs to a card in a review column. */
+export interface Review {
+  cardId: string;
+  title: string;
+  branch: string;
+  /** At most MAX_FILES of the `total` changed files. */
+  files: Array<{ path: string; tracked: boolean }>;
+  total: number;
+  /** With no changed files: how many commits the branch has that `base` lacks. Null if unknown. */
+  ahead: number | null;
+  base: string | null;
+}
+
+export const SECTIONS = ['overview', 'board', 'branches', 'activity'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** What the Overview shows: the card owning the current branch, card counts, the latest events. */
@@ -36,13 +91,27 @@ export interface Overview {
 }
 
 export const RECENT = 10;
+/** Conflicted files opened for the user when a merge stops; the notice names them. */
+const MAX_OPENED = 10;
 
 /** The short reason a Git action was blocked, as the activity record keeps it. */
-const BLOCKED: Record<Extract<StartResult, { ok: false }>['reason'], string> = {
+const BLOCKED: Record<Reason, string> = {
   'not-repo': 'not a Git repository',
   'bad-name': 'no valid branch name',
   'no-base': 'no main or master branch',
+  'no-branch': 'no branch',
   dirty: 'uncommitted changes',
+  merging: 'merge in progress',
+  'not-merging': 'no merge in progress',
+  'not-merged': 'branch not merged',
+  'current-branch': 'current branch',
+  'not-on-base': 'not on the default branch',
+  'no-files': 'no file ticked',
+  'bad-path': 'file not changed',
+  'other-staged': 'other files staged',
+  conflict: 'merge conflict',
+  markers: 'conflict markers left',
+  timeout: 'git took too long',
   'git-error': 'git error',
 };
 
@@ -56,6 +125,12 @@ export type InboundMessage =
   | { type: 'editColumn'; columnId: string; name: string; action: GitAction }
   | { type: 'moveColumn'; columnId: string; delta: -1 | 1 }
   | { type: 'deleteColumn'; columnId: string }
+  | { type: 'commit'; cardId: string; paths: string[]; message: string }
+  | { type: 'openFile'; path: string }
+  | { type: 'switchBranch'; branch: string }
+  | { type: 'deleteBranch'; branch: string }
+  | { type: 'finishMerge' }
+  | { type: 'abortMerge' }
   | { type: 'section'; section: Section };
 
 type Check = (v: unknown) => boolean;
@@ -64,6 +139,13 @@ const title: Check = (v) => isName(v, LIMITS.title);
 const description: Check = (v) => typeof v === 'string' && v.length <= LIMITS.description;
 const name: Check = (v) => isName(v, LIMITS.columnName);
 const action: Check = (v) => (GIT_ACTIONS as readonly unknown[]).includes(v);
+
+/** Only the shape: Board accepts a path only when a fresh `git status` lists it. */
+const filePath: Check = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !v.includes('\0');
+const filePaths: Check = (v) => Array.isArray(v) && v.length <= MAX_FILES && v.every(filePath);
+const message: Check = (v) => isName(v, LIMITS.message) && !/\p{Cc}/u.test(v); // One line, no control characters.
+
+const cardBranch: Check = (v) => typeof v === 'string' && v.length <= 250 && CARD_BRANCH.test(v);
 
 /** The fields each message type must have, exactly; any other field rejects the message. */
 const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
@@ -76,6 +158,12 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   editColumn: { columnId: id, name, action },
   moveColumn: { columnId: id, delta: (v) => v === -1 || v === 1 },
   deleteColumn: { columnId: id },
+  commit: { cardId: id, paths: filePaths, message },
+  openFile: { path: filePath },
+  switchBranch: { branch: cardBranch },
+  deleteBranch: { branch: cardBranch },
+  finishMerge: {},
+  abortMerge: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
 };
 
@@ -99,8 +187,6 @@ export interface OpenDoc {
   isDirty: boolean;
 }
 
-const MAX_NAMED = 5;
-
 /**
  * Paths, relative to `root`, of open documents inside `root` with unsaved changes. Pure: paths are
  * compared as given, so callers resolve symlinks first. Reads only `isDirty`, which VS Code sets
@@ -117,11 +203,9 @@ export function unsavedInRepo(docs: readonly OpenDoc[], root: string): string[] 
   return [...out].sort();
 }
 
-/** The notice text naming unsaved files; lists at most MAX_NAMED of them. */
+/** The notice text naming unsaved files. */
 export function unsavedMessage(files: readonly string[]): string {
-  const named = files.slice(0, MAX_NAMED).join(', ');
-  const more = files.length > MAX_NAMED ? ` and ${files.length - MAX_NAMED} more` : '';
-  return `Save or close these files first: ${named}${more}. Nothing was changed.`;
+  return `Save or close these files first: ${nameFiles(files)}. Nothing was changed.`;
 }
 
 function real(p: string): string {
@@ -142,6 +226,8 @@ export const STORE_KEY = 'kanbanlight.board';
 export const UNREADABLE_KEY = 'kanbanlight.board.unreadable';
 export const ACTIVITY_KEY = 'kanbanlight.activity';
 export const ACTIVITY_UNREADABLE_KEY = 'kanbanlight.activity.unreadable';
+/** The card a merge in progress belongs to, so the banner survives a window reload. */
+export const MERGE_KEY = 'kanbanlight.merge';
 export const SECTION_KEY = 'kanbanlight.section';
 
 export interface BoardDeps {
@@ -152,8 +238,13 @@ export interface BoardDeps {
   trusted?: () => boolean;
   /** Open documents; asked fresh before every Git action. */
   openDocs?: () => readonly OpenDoc[];
-  /** Asks the user to confirm; resolves true to go ahead. */
-  confirm?: (text: string) => Promise<boolean>;
+  /** Asks the user to confirm with a button named `button`; resolves true to go ahead. */
+  confirm?: (text: string, button: string) => Promise<boolean>;
+  /**
+   * Shows a changed file: a diff against HEAD, the file itself when HEAD has none, HEAD's copy when it
+   * was deleted, or a conflicted file to edit.
+   */
+  openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict') => Promise<void>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
@@ -203,26 +294,51 @@ export class Board {
     const branch = dir && access === 'ok' ? await currentBranch(this.git, dir) : null;
     const repo: RepoState = access !== 'ok' ? access : branch === null ? 'not-repo' : 'repo';
     const base = dir && repo === 'repo' ? await defaultBranch(this.git, dir) : null;
+    // Read from Git every time, so a merge survives a reload and one started in a terminal shows too.
+    const head = dir && repo === 'repo' ? await mergeHead(this.git, dir) : null;
+    const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
+    const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
     const stored = this.deps.store.get(SECTION_KEY);
+    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
+    const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
+    const branches = dir && repo === 'repo' && section === 'branches' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
       cards: this.data.cards.map((c) => ({ ...c })),
       currentBranch: branch,
       noBranch: repo === 'repo' ? null : NO_BRANCH[repo],
+      merge,
+      review,
       notice: this.notice,
       busy: this.busy,
-      section: (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview',
+      section,
+      activity,
+      branches,
       overview: {
         currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
         counts: this.data.columns.map((c) => ({ column: c.name, count: this.data.cards.filter((x) => x.columnId === c.id).length })),
-        recent: this.activity.events
-          .slice(-RECENT)
-          .reverse()
-          .map((e) => ({ text: describe(e), when: ago(e.at, now) })),
+        recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
       },
     };
+  }
+
+  private async branchRows(dir: string, current: string | null, base: string | null, now: number): Promise<BranchRow[]> {
+    const rows: BranchRow[] = [];
+    for (const b of await cardBranches(this.git, dir)) {
+      const count = base ? await aheadBehind(this.git, dir, base, b.name) : null;
+      rows.push({
+        name: b.name,
+        card: this.data.cards.find((c) => c.branch === b.name)?.title ?? null,
+        ahead: count?.ahead ?? null,
+        behind: count?.behind ?? null,
+        subject: b.subject,
+        when: ago(b.at, now),
+        current: b.name === current,
+      });
+    }
+    return rows;
   }
 
   private now(): number {
@@ -278,7 +394,7 @@ export class Board {
       case 'deleteCard': {
         if (!card) return false;
         const kept = card.branch ? `Its Git branch ${card.branch} is kept; only the card is deleted.` : 'It has no Git branch.';
-        if (!(await (this.deps.confirm ?? (async () => false))(`Delete the card "${card.title}"? ${kept}`))) return false;
+        if (!(await this.confirm(`Delete the card "${card.title}"? ${kept}`, 'Delete'))) return false;
         d.cards.splice(d.cards.indexOf(card), 1);
         this.log('cardDeleted', { card: card.title });
         return true;
@@ -310,12 +426,28 @@ export class Board {
         d.columns.splice(d.columns.indexOf(col), 1);
         this.log('columnDeleted', { column: col.name });
         return true;
+      case 'commit':
+        return !!card && this.commit(card, m.paths, m.message.trim());
+      case 'openFile':
+        return this.openFile(m.path);
+      case 'switchBranch':
+        return this.switchTo(m.branch);
+      case 'deleteBranch':
+        return this.remove(m.branch);
+      case 'finishMerge':
+        return this.finish();
+      case 'abortMerge':
+        return this.abort();
     }
   }
 
   private fail(text: string): false {
     this.notice = { kind: 'error', text };
     return false;
+  }
+
+  private confirm(text: string, button: string): Promise<boolean> {
+    return (this.deps.confirm ?? (async () => false))(text, button);
   }
 
   private freshId(): string {
@@ -350,34 +482,244 @@ export class Board {
     card.columnId = col.id;
   }
 
+  /** Reports and records a Git action that did not run or did not succeed. `card` is '' for a merge with no card. */
+  private blocked(card: string, reason: string, text: string): false {
+    this.log('gitBlocked', { card, reason });
+    return this.fail(text);
+  }
+
+  private refused(card: string, r: Refusal): false {
+    return this.blocked(card, BLOCKED[r.reason], r.message);
+  }
+
   /**
-   * Moves a card. Into a column whose action is "start", the card moves only if its branch was
-   * checked out (created from the default branch, or an existing one), and only then is the branch
-   * stored on the card. Unsaved files inside the repo block that before any Git action runs.
+   * The checks every Git action starts with: folder open, trusted, a repository, no merge in progress
+   * (unless the action is about that merge) and no unsaved files inside the repo. Returns the repo's top
+   * level, or null after reporting the block.
    */
+  private async ready(card: string, duringMerge = false): Promise<string | null> {
+    const { dir } = this.deps;
+    const block = (reason: string, text: string): null => (this.blocked(card, reason, text), null);
+    const access = gitAccess(dir, this.git.trusted());
+    if (!dir || access === 'no-folder') return block('no folder open', 'Open a folder first. Nothing was changed.');
+    if (access === 'untrusted') return block('folder not trusted', 'Trust this folder to let KanbanLight run Git. Nothing was changed.');
+    const root = await repoRoot(this.git, dir);
+    if (!root) return block(BLOCKED['not-repo'], 'This folder is not a Git repository. Nothing was changed.');
+    if (!duringMerge && (await mergeHead(this.git, root))) return block(BLOCKED.merging, MERGING.message);
+    const docs = (this.deps.openDocs?.() ?? []).map((d) => ({ ...d, fsPath: d.fsPath && real(d.fsPath) }));
+    const unsaved = unsavedInRepo(docs, real(root));
+    if (unsaved.length > 0) return block('unsaved files', unsavedMessage(unsaved));
+    return root;
+  }
+
+  /** Moves a card, running the column's Git action first. The card moves only if that succeeded. */
   private async move(card: Card, col: Column): Promise<boolean> {
     if (card.columnId === col.id) return false;
-    if (col.action === 'none') {
-      this.place(card, col);
-      return true;
-    }
-    const { dir } = this.deps;
-    const blocked = (reason: string, text: string): false => (this.log('gitBlocked', { card: card.title, reason }), this.fail(text));
-    const access = gitAccess(dir, this.git.trusted());
-    if (!dir || access === 'no-folder') return blocked('no folder open', 'Open a folder first. Nothing was changed.');
-    if (access === 'untrusted') return blocked('folder not trusted', 'Trust this folder to let KanbanLight run Git. Nothing was changed.');
-    const root = await repoRoot(this.git, dir);
-    if (root) {
-      const docs = (this.deps.openDocs?.() ?? []).map((d) => ({ ...d, fsPath: d.fsPath && real(d.fsPath) }));
-      const unsaved = unsavedInRepo(docs, real(root));
-      if (unsaved.length > 0) return blocked('unsaved files', unsavedMessage(unsaved));
-    }
-    const r = await startBranch(this.git, dir, await this.branchFor(card));
-    if (!r.ok) return blocked(BLOCKED[r.reason], r.message);
+    if (col.action === 'start') return this.start(card, col);
+    if (col.action === 'review' && !(await this.onOwnBranch(card))) return false;
+    if (col.action === 'merge') return this.merge(card, col);
+    this.place(card, col);
+    return true;
+  }
+
+  /** Checks out the card's branch (new from the default branch, or its existing one), then stores it on the card. */
+  private async start(card: Card, col: Column): Promise<boolean> {
+    const root = await this.ready(card.title);
+    if (!root) return false;
+    const r = await startBranch(this.git, root, await this.branchFor(card));
+    if (!r.ok) return this.refused(card.title, r);
     card.branch = r.branch;
     this.log(r.created ? 'branchCreated' : 'branchSwitched', { branch: r.branch, card: card.title });
     this.place(card, col);
     this.notice = { kind: 'ok', text: `${r.created ? 'Created and switched to' : 'Switched to existing branch'} ${r.branch}.` };
     return true;
+  }
+
+  private cardOf(branch: string): Card | undefined {
+    return this.data.cards.find((c) => c.branch === branch);
+  }
+
+  /** The Branches page's Switch: the same checks as starting work, and only to a branch that exists. */
+  private async switchTo(branch: string): Promise<boolean> {
+    const card = this.cardOf(branch)?.title ?? '';
+    const root = await this.ready(card);
+    if (!root) return false;
+    // startBranch would create a missing branch.
+    if (!(await branchExists(this.git, root, branch))) return this.blocked(card, BLOCKED['no-branch'], `The branch ${branch} no longer exists. Nothing was changed.`);
+    const r = await startBranch(this.git, root, branch);
+    if (!r.ok) return this.refused(card, r);
+    this.log('branchSwitched', { branch, card });
+    this.notice = { kind: 'ok', text: `Switched to existing branch ${branch}.` };
+    return false;
+  }
+
+  /** The Branches page's Delete. A card that used the branch stays, without it. */
+  private async remove(branch: string): Promise<boolean> {
+    const card = this.cardOf(branch);
+    const title = card?.title ?? '';
+    const root = await this.ready(title);
+    if (!root) return false;
+    const base = await defaultBranch(this.git, root);
+    // Ask only when the delete can go ahead; deleteBranch checks all of this again afterwards.
+    if (base && (await currentBranch(this.git, root)) === base) {
+      const kept = card ? ` The card "${title}" is kept.` : '';
+      if (!(await this.confirm(`Delete the branch ${branch}?${kept}`, 'Delete'))) return false;
+      if (!(await this.ready(title))) return false;
+    }
+    const r = await deleteBranch(this.git, root, branch);
+    if (!r.ok) return this.refused(title, r);
+    this.log('branchDeleted', { branch, card: title });
+    this.notice = { kind: 'ok', text: `Deleted ${branch}.` };
+    if (!card) return false;
+    card.branch = null;
+    return true;
+  }
+
+  /** Whether the card's own branch is checked out; reports the block when it is not. Returns the repo's top level. */
+  private async onOwnBranch(card: Card): Promise<string | null> {
+    const root = await this.ready(card.title);
+    if (!root || (card.branch && (await currentBranch(this.git, root)) === card.branch)) return root;
+    const start = this.data.columns.find((c) => c.action === 'start')?.name ?? 'a column that starts work';
+    const text = card.branch ? `Switch to ${card.branch} first (move the card to ${start}).` : `This card has no branch yet. Move it to ${start} first.`;
+    this.blocked(card.title, "card's branch not checked out", `${text} Nothing was changed.`);
+    return null;
+  }
+
+  /** What the Review panel shows, or null when the current branch's card is not in a review column. */
+  private async review(dir: string, branch: string, base: string | null): Promise<Review | null> {
+    const card = this.data.cards.find((c) => c.branch === branch);
+    if (!card || this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return null;
+    const files = new Map<string, boolean>();
+    // A file can be listed twice (deletion staged, then created again); tracked wins.
+    for (const f of (await changedFiles(this.git, dir)) ?? []) files.set(f.path, files.get(f.path) || f.index !== '?');
+    const ahead = files.size === 0 && base ? ((await aheadBehind(this.git, dir, base, branch))?.ahead ?? null) : null;
+    const shown = [...files].slice(0, MAX_FILES).map(([path, tracked]) => ({ path, tracked }));
+    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base };
+  }
+
+  /** Commits the ticked files to the card's branch. The board itself does not change. */
+  private async commit(card: Card, paths: string[], text: string): Promise<boolean> {
+    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return this.fail('Move the card to a review column first. Nothing was changed.');
+    const root = await this.onOwnBranch(card);
+    if (!root) return false;
+    const r = await commitPaths(this.git, root, paths, text);
+    if (!r.ok) return this.refused(card.title, r);
+    this.log('committed', { branch: card.branch ?? '', card: card.title });
+    const count = new Set(paths).size;
+    this.notice = { kind: 'ok', text: `Committed ${count === 1 ? '1 file' : `${count} files`} to ${card.branch}.` };
+    return false;
+  }
+
+  /** Opens one changed file. Reads only, so unsaved files or a merge do not block it. */
+  private async openFile(file: string): Promise<boolean> {
+    const { dir } = this.deps;
+    const root = dir && gitAccess(dir, this.git.trusted()) === 'ok' ? await repoRoot(this.git, dir) : null;
+    const entry = root ? (await changedFiles(this.git, root))?.find((f) => f.path === file) : undefined;
+    if (!root || !entry) return this.fail(`${file} has no changes to show.`);
+    const full = path.join(root, file);
+    const how = entry.index === '?' || entry.index === 'A' ? 'file' : existsSync(full) ? 'diff' : 'deleted';
+    try {
+      await this.deps.openFile?.(full, how);
+    } catch {
+      this.fail(`Could not open ${file}.`);
+    }
+    return false;
+  }
+
+  /** The stored record of the merge in progress, only if it is about `head`, the commit Git is merging. */
+  private mergeRecord(head: string): MergeRecord | null {
+    const r = parseMerge(this.deps.store.get(MERGE_KEY));
+    return r?.head === head ? r : null;
+  }
+
+  private mergeCard(head: string): Card | undefined {
+    const r = this.mergeRecord(head);
+    return r ? this.data.cards.find((c) => c.id === r.cardId) : undefined;
+  }
+
+  private async clearMerge(): Promise<void> {
+    await this.deps.store.update(MERGE_KEY, undefined);
+  }
+
+  /** Merges the card's branch into the default branch after the user confirms. On a conflict the card stays put. */
+  private async merge(card: Card, col: Column): Promise<boolean> {
+    const root = await this.ready(card.title);
+    if (!root) return false;
+    const plan = await planMerge(this.git, root, card.branch);
+    if (!plan.ok) return this.refused(card.title, plan);
+    const { base, branch } = plan;
+    if (plan.merged) {
+      this.place(card, col);
+      this.notice = { kind: 'ok', text: `${branch} has no commits that are missing from ${base}, so there was nothing to merge.` };
+      return true;
+    }
+    if (!(await this.confirm(`Merge ${branch} into ${base}?`, 'Merge'))) return false;
+    if (!(await this.ready(card.title))) return false; // Files may have changed while the question was open.
+    // Saved before Git starts, so a window closed mid-merge still knows the card.
+    let record: MergeRecord | null = null;
+    const r = await mergeBranch(this.git, root, branch, async (head) => {
+      record = { version: SCHEMA_VERSION, cardId: card.id, columnId: col.id, branch, head, files: [] };
+      await this.deps.store.update(MERGE_KEY, record);
+    });
+    if (r.ok) {
+      await this.clearMerge();
+      this.log('merged', { branch, card: card.title });
+      this.place(card, col);
+      this.notice = { kind: 'ok', text: `Merged ${branch} into ${r.base}. The branch is kept.` };
+      return true;
+    }
+    if (r.reason === 'conflict' && record) {
+      await this.deps.store.update(MERGE_KEY, { ...(record as MergeRecord), files: (r.files ?? []).slice(0, MAX_FILES) });
+      this.log('mergeConflict', { branch, card: card.title });
+      await this.openConflicts(root, r.files ?? []);
+      return this.fail(`${r.message} Fix them and finish the merge, or abort it.`);
+    }
+    if (record && !(await mergeHead(this.git, root))) await this.clearMerge();
+    return this.refused(card.title, r);
+  }
+
+  /** Opens the conflicted files that exist on disk, at most MAX_OPENED. The banner is there even if one does not open. */
+  private async openConflicts(root: string, files: readonly string[]): Promise<void> {
+    const present = files.map((f) => path.join(root, f)).filter((f) => existsSync(f));
+    for (const f of present.slice(0, MAX_OPENED)) await this.deps.openFile?.(f, 'conflict').catch(() => undefined);
+  }
+
+  /** Commits the merge in progress once its conflicts are fixed, then moves its card, if it has one. */
+  private async finish(): Promise<boolean> {
+    const { root, record, card } = await this.current();
+    if (!root) return false;
+    const r = await finishMerge(this.git, root, record?.files ?? []);
+    if (!r.ok) return this.refused(card?.title ?? '', r);
+    await this.clearMerge();
+    this.log('mergeFinished', { branch: record?.branch ?? '', card: card?.title ?? '' });
+    this.notice = { kind: 'ok', text: 'The merge is finished.' };
+    // The target column may have been deleted since; then any merge column will do, else the card stays.
+    const col = record && (this.data.columns.find((c) => c.id === record.columnId) ?? this.data.columns.find((c) => c.action === 'merge'));
+    if (!card || !col || card.columnId === col.id) return false;
+    this.place(card, col);
+    return true;
+  }
+
+  /** Aborts the merge in progress and goes back to its card's branch, if it has one. */
+  private async abort(): Promise<boolean> {
+    const { root, record, card } = await this.current();
+    if (!root) return false;
+    if (!(await this.confirm('Abort the merge? Changes made to files since it started are lost.', 'Abort merge'))) return false;
+    const r = await abortMerge(this.git, root, record?.branch ?? null);
+    if (!(await mergeHead(this.git, root))) {
+      await this.clearMerge();
+      if (r.ok || r.reason !== 'not-merging') this.log('mergeAborted', { branch: record?.branch ?? '', card: card?.title ?? '' });
+    }
+    if (!r.ok) return this.refused(card?.title ?? '', r);
+    this.notice = { kind: 'ok', text: record ? `The merge was aborted. You are on ${record.branch}.` : 'The merge was aborted.' };
+    return false;
+  }
+
+  /** The merge in progress for finish and abort: the repo's top level, the stored record and the card. */
+  private async current(): Promise<{ root: string | null; record: MergeRecord | null; card: Card | undefined }> {
+    const access = gitAccess(this.deps.dir, this.git.trusted());
+    const head = this.deps.dir && access === 'ok' ? await mergeHead(this.git, this.deps.dir) : null;
+    const card = head ? this.mergeCard(head) : undefined;
+    return { root: await this.ready(card?.title ?? '', true), record: head ? this.mergeRecord(head) : null, card };
   }
 }

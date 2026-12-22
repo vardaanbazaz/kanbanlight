@@ -1,11 +1,11 @@
 // Board data: columns, cards, limits, the stored schema and its validation. No `vscode` import.
 import { randomBytes } from 'node:crypto';
 
-/** Git actions a column can run when a card moves into it. Later slices add more. */
-export const GIT_ACTIONS = ['none', 'start'] as const;
+/** Git actions a column can run when a card moves into it. */
+export const GIT_ACTIONS = ['none', 'start', 'review', 'merge'] as const;
 export type GitAction = (typeof GIT_ACTIONS)[number];
 
-export const LIMITS = { title: 200, description: 20_000, columnName: 50, columns: 20, cards: 500 } as const;
+export const LIMITS = { title: 200, description: 20_000, columnName: 50, message: 200, columns: 20, cards: 500 } as const;
 export const SCHEMA_VERSION = 1;
 
 export interface Column {
@@ -42,8 +42,8 @@ export function defaultBoard(): BoardData {
     ['Backlog', 'none'],
     ['To Do', 'none'],
     ['In Progress', 'start'],
-    ['Review', 'none'],
-    ['Done', 'none'],
+    ['Review', 'review'],
+    ['Done', 'merge'],
   ];
   return { version: SCHEMA_VERSION, columns: cols.map(([name, action]) => ({ id: newId(), name, action })), cards: [] };
 }
@@ -85,6 +85,30 @@ export function parseBoard(raw: unknown): BoardData | null {
   return raw as unknown as BoardData;
 }
 
+/** Which card a merge in progress belongs to. It counts only while Git is still merging `head`. */
+export interface MergeRecord {
+  version: typeof SCHEMA_VERSION;
+  cardId: string;
+  /** The column the card moves to once the merge is finished. */
+  columnId: string;
+  branch: string;
+  head: string;
+  /** Files that conflicted when the merge stopped. */
+  files: string[];
+}
+
+export const MAX_FILES = 1000;
+
+/** Validates a stored merge record. Null if anything is off. */
+export function parseMerge(raw: unknown): MergeRecord | null {
+  if (!isObject(raw) || !hasKeys(raw, 'branch,cardId,columnId,files,head,version') || raw.version !== SCHEMA_VERSION) return null;
+  if (![raw.cardId, raw.columnId].every((v) => typeof v === 'string' && ID.test(v))) return null;
+  if (typeof raw.branch !== 'string' || !CARD_BRANCH.test(raw.branch)) return null;
+  if (typeof raw.head !== 'string' || !/^[0-9a-f]{40,64}$/.test(raw.head)) return null;
+  if (!Array.isArray(raw.files) || raw.files.length > MAX_FILES || !raw.files.every((f) => typeof f === 'string')) return null;
+  return raw as unknown as MergeRecord;
+}
+
 /** `base`, or `base-2`, `base-3`, ... : the first name no card in `taken` owns. */
 export function uniqueBranch(base: string, taken: ReadonlySet<string>): string {
   if (!taken.has(base)) return base;
@@ -106,7 +130,9 @@ export const NO_BRANCH: Record<Exclude<RepoState, 'repo'>, string> = {
 /** The plain line under a column's name saying what moving a card there does in Git. */
 export function actionLine(action: GitAction, repo: RepoState, base: string | null): string {
   if (action === 'none') return 'No Git action';
-  if (repo === 'untrusted') return "Starts the card's branch (needs a trusted folder)";
-  if (repo !== 'repo') return "Starts the card's branch (needs a Git repository)";
-  return base ? `Starts the card's branch from ${base}` : "Switches to the card's branch (a new one needs main or master)";
+  if (action === 'review') return 'Review changes, then commit';
+  if (action === 'merge') return `Merges into ${base ?? 'main'}`;
+  if (repo === 'untrusted') return 'Needs a trusted folder';
+  if (repo !== 'repo') return 'Needs a Git repository';
+  return base ? 'Starts work on a branch' : 'Starts work, needs main branch';
 }

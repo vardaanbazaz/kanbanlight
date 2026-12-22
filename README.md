@@ -74,6 +74,8 @@ graph TD
 
 Requires Node.js and npm. Developed with Node.js 22.
 
+Local lint: run `npx eslint . --ignore-pattern audits`.
+
 ### Terminal 1: web app
 
 ```bash
@@ -152,3 +154,7 @@ Earlier prototypes of branch merging, WASM plugins, real-time collaboration and 
 ## License
 
 MIT License. Copyright (c) 2026 Vardaan Bajaj. See [LICENSE](LICENSE) for details.
+
+---
+
+Dependabot opens pull requests that update dependencies and GitHub Actions, which is why it appears in the contributor list. Each update is merged only after CI passes.

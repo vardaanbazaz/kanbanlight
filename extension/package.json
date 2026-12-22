@@ -27,8 +27,9 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --noEmit",
+    "test-repo": "npm run build && node scripts/test-repo.mjs",
     "build": "tsc -p .",
-    "test": "npm run build && node --test \"dist/test/*.test.js\""
+    "test": "npm run build && node --test --test-concurrency=1 \"dist/test/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -4,6 +4,24 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-22: The Git layer can commit and merge, and the board runs the card-to-merge loop
+- **Decision:** the extension may also run `add`, `commit`, `merge`, `diff`, `log`, `rev-list`, `branch -d` and `merge --abort`. The allowlist checks the exact arguments of every command, not only the subcommand.
+- Hooks: repository hooks run on commit and merge as they do in normal Git. That is acceptable only because the trust gate already blocks untrusted folders. Commit and merge get 60 seconds; a timeout is reported and never retried.
+- Merge flow: a card is committed from a Review panel and merged with `--no-ff` from Done, after a question. A conflict is finished or aborted from the board. The branch is kept until the user deletes it.
+- Choices made where the request left them open:
+  - Abort asks first, because it discards edits made while fixing conflicts. It returns to the card's branch, and so does a merge Git refuses to start.
+  - A merge is refused when a tag has the branch's name, or tracked files have changes, even if the branch has no commits of its own.
+  - Commit is refused while a file is conflicted. Finish also checks conflicted files staged by hand, so a line of exactly `=======` is refused. Files with no markers, such as binary files, are committed as they are.
+  - The Review panel shows whenever the current branch's card is in a review column; at most 1,000 files. Deleted files open their HEAD copy and new files open directly.
+  - At most 10 conflicted files open by themselves.
+  - Branches are deleted only while the default branch is checked out, after a question. A branch with no commits of its own counts as merged.
+  - In the activity list, a Git command that errored or timed out, and a merge that stopped on a conflict, show as failed; every other refusal shows as blocked.
+  - The test repo script refuses any folder it did not make, and `diverge` refuses while `main` is checked out.
+- **Why:** the card-to-merge loop is the core of the product, and every new command is argument-checked so the extension still cannot rebase, reset, stash, push or force.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** recorded at the time.
+
 ### 2026-11-08: The extension records an activity log in workspace storage
 - **Decision:** the extension records an activity log in workspace storage, capped at 1,000 events, with no file contents.
 - **Why:** so the Overview and later charts have history, without storing anything from the repo.
@@ -19,7 +37,7 @@ Some entries were written after the fact. They say so in **Source**. Where nobod
 - **Source:** recorded at the time.
 
 ### 2026-11-06: The VS Code extension runs git through execFile
-- **Decision:** the slice 1 extension calls the git binary directly through Node's `execFile`, with an argument array and no shell. Only an allowlist of subcommands can run (`rev-parse`, `symbolic-ref`, `status`, `show-ref`, `check-ref-format`, `switch`). It uses the same git binary as VS Code's built-in Git extension, falling back to `git` on PATH.
+- **Decision:** the slice 1 extension calls the git binary directly through Node's `execFile`, with an argument array and no shell. Only an allowlist of subcommands can run (`rev-parse`, `symbolic-ref`, `status`, `show-ref`, `check-ref-format`, `switch`; extended by "2026-12-22: The Git layer can commit, merge and delete merged branches"). It uses the same git binary as VS Code's built-in Git extension, falling back to `git` on PATH.
 - **Also:** card branches start from the repo's default branch (local `main`, else `master`; if neither exists the move is blocked), not from HEAD. Unsaved files inside the repo block every Git action, whatever the auto save setting.
 - Untrusted workspaces: no Git command runs until the folder is trusted, because repo configuration can make Git run arbitrary programs.
 - **Why:** card titles are untrusted text, so no title may reach a shell; an argument array plus a subcommand allowlist means the extension cannot rebase, reset, clean, stash, force or push. Git code with no `vscode` import can be tested against real repos.

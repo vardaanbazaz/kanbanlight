@@ -31,6 +31,15 @@ h1 { font-size: 1.3em; margin: 0 0 8px; }
 #notice { padding: 6px 10px; margin: 8px 0; border-radius: 4px; }
 #notice.error { background: var(--vscode-inputValidation-errorBackground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
 #notice.ok { background: var(--vscode-inputValidation-infoBackground); border: 1px solid var(--vscode-inputValidation-infoBorder); }
+#review { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; }
+#review h2 { font-size: 1em; margin: 0; overflow-wrap: anywhere; }
+#review p { margin: 4px 0 8px; }
+#review ul { list-style: none; margin: 0 0 8px; padding: 0; max-height: 240px; overflow-y: auto; }
+#review li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 2px 0; }
+#review li label { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+#review form { display: flex; align-items: center; gap: 8px; }
+#review form[hidden] { display: none; }
+#review-message { flex: 1; min-width: 0; padding: 3px 6px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
 #board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); gap: 10px; overflow-x: auto; }
 .column { background: var(--vscode-sideBar-background); border-radius: 6px; padding: 8px; min-height: 240px; }
 .column-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap; }

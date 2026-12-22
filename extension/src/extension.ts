@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Board, OpenDoc, parseMessage } from './board';
 
@@ -7,6 +8,7 @@ interface GitApi {
   git: { path: string };
   repositories: GitRepo[];
   onDidOpenRepository: vscode.Event<GitRepo>;
+  toGitUri(uri: vscode.Uri, ref: string): vscode.Uri;
 }
 type GitRepo = { state: { onDidChange: vscode.Event<void> } };
 
@@ -40,6 +42,7 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     trusted: () => vscode.workspace.isTrusted, // Asked before every Git command; no Git runs until trusted.
     openDocs,
     confirm,
+    openFile: (fsPath, how) => openFile(api, fsPath, how),
   });
   // The command may have run again while the board loaded; TypeScript cannot see that across the await.
   const opened = panel as vscode.WebviewPanel | undefined;
@@ -75,6 +78,15 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
 /** A modal the user answers with `button` or Cancel (Esc). */
 async function confirm(text: string, button: string): Promise<boolean> {
   return (await vscode.window.showWarningMessage(text, { modal: true }, button)) === button;
+}
+
+/** Shows a changed file beside the board. Without the Git extension there is no HEAD copy, so the file just opens. */
+async function openFile(api: GitApi | undefined, fsPath: string, how: 'diff' | 'file' | 'deleted'): Promise<void> {
+  const uri = vscode.Uri.file(fsPath);
+  const options = { viewColumn: vscode.ViewColumn.Beside };
+  if (how === 'file' || !api) await vscode.commands.executeCommand('vscode.open', uri, options);
+  else if (how === 'deleted') await vscode.commands.executeCommand('vscode.open', api.toGitUri(uri, 'HEAD'), options);
+  else await vscode.commands.executeCommand('vscode.diff', api.toGitUri(uri, 'HEAD'), uri, `${path.basename(fsPath)} (HEAD ↔ Working Tree)`, options);
 }
 
 /** Every open text and notebook document. Board filters to unsaved files inside the repo. */
@@ -116,6 +128,16 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </main>
 <main id="board-view" hidden>
 <header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<section id="review" aria-labelledby="review-title" hidden>
+<h2 id="review-title"></h2>
+<p id="review-info"></p>
+<ul id="review-files"></ul>
+<form id="review-form">
+<label for="review-message">Commit message</label>
+<input id="review-message" type="text" maxlength="200" autocomplete="off">
+<button type="submit">Commit</button>
+</form>
+</section>
 <div id="board"></div>
 </main>
 </div>

@@ -5,6 +5,8 @@
   const ACTIONS = [
     ['none', 'None'],
     ['start', 'Start work'],
+    ['review', 'Review and commit'],
+    ['merge', 'Merge into main'],
   ];
   const board = document.getElementById('board');
   const branchEl = document.getElementById('branch');
@@ -14,6 +16,16 @@
   const railButtons = Array.from(rail.querySelectorAll('button'));
   const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view') };
   const overviewBody = document.getElementById('overview-body');
+  const reviewEl = document.getElementById('review');
+  const reviewTitle = document.getElementById('review-title');
+  const reviewInfo = document.getElementById('review-info');
+  const reviewFiles = document.getElementById('review-files');
+  const reviewForm = document.getElementById('review-form');
+  const reviewMessage = document.getElementById('review-message');
+  const ticks = new Map(); // Path -> ticked, only for boxes the user changed.
+  let reviewCard = null; // Card id the ticks and the typed message belong to.
+  let reviewShown = ''; // The file list on screen, so an unrelated refresh does not rebuild it.
+  let committing = false;
   let waiting = false;
   let section = null; // Taken from the host on the first state only; the page owns it after that.
   let openMenu = null; // { menu, trigger } of the column menu that is open, if any.
@@ -220,11 +232,51 @@
     overviewBody.replaceChildren(...parts);
   }
 
+  function renderReview(state) {
+    const r = state.review;
+    const committed = committing && !state.busy && !!state.notice && state.notice.kind === 'ok';
+    if (!state.busy) committing = false;
+    reviewEl.hidden = !r;
+    if (!r) return;
+    if (committed || r.cardId !== reviewCard) {
+      reviewCard = r.cardId;
+      reviewShown = '';
+      reviewMessage.value = '';
+      ticks.clear();
+    }
+    reviewTitle.textContent = 'Review: ' + r.title;
+    const none = r.files.length === 0;
+    const ahead = r.ahead === null ? '' : ' ' + r.branch + ' is ' + r.ahead + (r.ahead === 1 ? ' commit' : ' commits') + ' ahead of ' + r.base + '.';
+    const more = r.total > r.files.length ? ' Showing the first ' + r.files.length + ' of ' + r.total + '.' : '';
+    reviewInfo.textContent = none ? 'No changes to commit.' + ahead : 'Tick the files to commit to ' + r.branch + '.' + more;
+    reviewForm.hidden = none;
+    const shown = JSON.stringify(r.files);
+    if (shown === reviewShown) return;
+    reviewShown = shown;
+    reviewFiles.replaceChildren(
+      ...r.files.map((f) => {
+        const li = el('li');
+        const label = el('label');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.dataset.path = f.path;
+        box.checked = ticks.has(f.path) ? ticks.get(f.path) : f.tracked;
+        box.addEventListener('change', () => ticks.set(f.path, box.checked));
+        label.append(box, el('span', '', f.path));
+        const open = button(f.tracked ? 'Show changes' : 'Open new file', () => send({ type: 'openFile', path: f.path }));
+        open.setAttribute('aria-label', open.textContent + ': ' + f.path);
+        li.append(label, open);
+        return li;
+      }),
+    );
+  }
+
   function render(state) {
     waiting = state.busy;
     document.body.classList.toggle('busy', waiting);
     if (section === null) show(state.section, false);
     renderOverview(state);
+    renderReview(state);
     openMenu = null; // The board is rebuilt below, menu and all.
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
     noticeEl.hidden = !state.notice;
@@ -282,6 +334,12 @@
     if (at < 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
     e.preventDefault();
     railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
+  });
+  reviewForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!filled(reviewMessage.value)) return reviewMessage.focus();
+    const paths = Array.from(reviewFiles.querySelectorAll('input:checked')).map((b) => b.dataset.path);
+    if (send({ type: 'commit', cardId: reviewCard, paths, message: reviewMessage.value }) !== false) committing = true;
   });
   document.addEventListener('click', () => closeMenu(false));
   dialog.addEventListener('close', () => {

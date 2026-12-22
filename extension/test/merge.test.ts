@@ -27,12 +27,11 @@ interface Case {
   store: ReturnType<typeof memStore>;
 }
 
-/** A board whose Done column merges, with one card in Review. `work` runs on its branch, then `onMain` on main. */
+/** The default board with one card in Review. `work` runs on its branch, then `onMain` on main. */
 async function setup(work: (dir: string) => void, onMain?: (dir: string) => void, more: Partial<BoardDeps> = {}): Promise<Case> {
   const dir = repo();
   const store = memStore();
   const board = await load(dir, { store, ...more });
-  await board.handle({ type: 'editColumn', columnId: colId(board, 'Done'), name: 'Done', action: 'merge' });
   const card = await addCard(board, 'Fix login');
   await move(board, card, 'In Progress');
   work(dir);
@@ -108,6 +107,70 @@ test('commit: refused before add runs when it would take the wrong files', async
   for (const p of ['a.txt', 'missing.txt', '../x', '/etc/passwd', '.', '', '.git/config', 'b.txt/']) assert.equal(await reason([p, 'c.txt']), 'bad-path', p);
   assert.equal(snapshot(dir), before);
   assert.deepEqual(await commitPaths(GIT, dir, ['b.txt', 'c.txt'], 'both'), { ok: true });
+});
+
+/** The Review column's move, panel and commit, through the board. */
+test('review: only on the card\'s own branch; the panel lists changes and commits the ticked ones', async () => {
+  const dir = repo();
+  const store = memStore();
+  const opened: string[] = [];
+  let docs: OpenDoc[] = [];
+  const board = await load(dir, { store, openDocs: () => docs, openFile: async (p, how) => void opened.push(`${p.slice(dir.length + 1)} ${how}`) });
+  const card = await addCard(board, 'Fix login');
+  await move(board, card, 'Review');
+  assert.match(board.notice?.text ?? '', /no branch yet\. Move it to In Progress first\. Nothing/);
+  await move(board, card, 'In Progress');
+  assert.equal((await board.view()).review, null);
+  g(dir, 'switch', '-q', 'main');
+  await move(board, card, 'Review');
+  assert.equal(board.notice?.text, 'Switch to kl/fix-login first (move the card to In Progress). Nothing was changed.');
+  assert.equal(columnOf(board, card), 'In Progress');
+  g(dir, 'switch', '-q', 'kl/fix-login');
+  await board.handle({ type: 'commit', cardId: card.id, paths: ['a.txt'], message: 'x' });
+  assert.match(board.notice?.text ?? '', /review column first/);
+  await move(board, card, 'Review');
+  assert.equal(columnOf(board, card), 'Review');
+  const base = { cardId: card.id, title: 'Fix login', branch: 'kl/fix-login', base: 'main' };
+  assert.deepEqual((await board.view()).review, { ...base, files: [], total: 0, ahead: 0 });
+
+  writeFileSync(join(dir, 'a.txt'), 'changed\n');
+  writeFileSync(join(dir, 'new.txt'), 'new\n');
+  const files = [{ path: 'a.txt', tracked: true }, { path: 'new.txt', tracked: false }];
+  assert.deepEqual((await board.view()).review, { ...base, files, total: 2, ahead: null });
+  const head = g(dir, 'rev-parse', 'HEAD');
+  assert.equal(g(dir, 'log', '--format=%s', 'main..').trim(), ''); // Nothing is ever committed on its own.
+  const send = (paths: string[]): Promise<void> => board.handle({ type: 'commit', cardId: card.id, paths, message: ' Fix it ' });
+  await send([]);
+  assert.match(board.notice?.text ?? '', /Tick at least one/);
+  await send(['../a.txt']);
+  assert.match(board.notice?.text ?? '', /no changes to commit/);
+  docs = [{ fsPath: join(dir, 'a.txt'), isDirty: true }];
+  await send(['a.txt']);
+  assert.match(board.notice?.text ?? '', /^Save or close/);
+  docs = [];
+  assert.equal(g(dir, 'rev-parse', 'HEAD'), head);
+  await send(['a.txt']);
+  assert.deepEqual(board.notice, { kind: 'ok', text: 'Committed 1 file to kl/fix-login.' });
+  assert.equal(g(dir, 'log', '--format=%s', 'main..').trim(), 'Fix it');
+  assert.deepEqual((await board.view()).review?.files, [files[1]]);
+  assert.deepEqual(stored(store).at(-1), { type: 'committed', branch: 'kl/fix-login', card: 'Fix login' });
+  assert.doesNotMatch(JSON.stringify(stored(store)), /Fix it|a\.txt/); // No message text, no file names.
+
+  await board.handle({ type: 'openFile', path: 'new.txt' });
+  await board.handle({ type: 'openFile', path: 'a.txt' }); // Committed, so no longer in git status.
+  assert.match(board.notice?.text ?? '', /a\.txt has no changes/);
+  writeFileSync(join(dir, 'a.txt'), 'again\n');
+  await board.handle({ type: 'openFile', path: 'a.txt' });
+  rmSync(join(dir, 'a.txt'));
+  await board.handle({ type: 'openFile', path: 'a.txt' });
+  assert.deepEqual(opened, ['new.txt file', 'a.txt diff', 'a.txt deleted']);
+  g(dir, 'restore', 'a.txt');
+  rmSync(join(dir, 'new.txt'));
+  assert.equal((await board.view()).review?.ahead, 1);
+  g(dir, 'switch', '-q', 'main');
+  await send(['a.txt']); // Switched away in a terminal: the panel is gone and a late commit is refused.
+  assert.match(board.notice?.text ?? '', /^Switch to kl\/fix-login first/);
+  assert.equal((await board.view()).review, null);
 });
 
 test('commit: a failing or slow hook is reported, never retried', async () => {

@@ -1,7 +1,7 @@
 // Board state and every change to it. The extension host owns this state and saves it in workspace
 // storage; the webview only renders it and asks for changes. No `vscode` import, so the tests drive it
 // directly.
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { ActivityData, ActivityEvent, EventFields, EventType, ago, append, describe, parseActivity } from './activity';
 import {
@@ -10,8 +10,11 @@ import {
   Reason,
   Refusal,
   abortMerge,
+  aheadBehind,
   branchExists,
   branchNameFor,
+  changedFiles,
+  commitPaths,
   conflictedFiles,
   currentBranch,
   defaultBranch,
@@ -40,10 +43,24 @@ export interface BoardView {
   noBranch: string | null;
   /** The merge in progress, whoever started it: its card's title (null if not from the board) and how many files conflict. */
   merge: { card: string | null; conflicts: number } | null;
+  review: Review | null;
   notice: Notice | null;
   busy: boolean;
   section: Section;
   overview: Overview;
+}
+
+/** The Review panel: shown while the current branch belongs to a card in a review column. */
+export interface Review {
+  cardId: string;
+  title: string;
+  branch: string;
+  /** At most MAX_FILES of the `total` changed files. */
+  files: Array<{ path: string; tracked: boolean }>;
+  total: number;
+  /** With no changed files: how many commits the branch has that `base` lacks. Null if unknown. */
+  ahead: number | null;
+  base: string | null;
 }
 
 export const SECTIONS = ['overview', 'board'] as const;
@@ -88,6 +105,8 @@ export type InboundMessage =
   | { type: 'editColumn'; columnId: string; name: string; action: GitAction }
   | { type: 'moveColumn'; columnId: string; delta: -1 | 1 }
   | { type: 'deleteColumn'; columnId: string }
+  | { type: 'commit'; cardId: string; paths: string[]; message: string }
+  | { type: 'openFile'; path: string }
   | { type: 'finishMerge' }
   | { type: 'abortMerge' }
   | { type: 'section'; section: Section };
@@ -98,6 +117,11 @@ const title: Check = (v) => isName(v, LIMITS.title);
 const description: Check = (v) => typeof v === 'string' && v.length <= LIMITS.description;
 const name: Check = (v) => isName(v, LIMITS.columnName);
 const action: Check = (v) => (GIT_ACTIONS as readonly unknown[]).includes(v);
+
+/** Only the shape: Board accepts a path only when a fresh `git status` lists it. */
+const filePath: Check = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !v.includes('\0');
+const filePaths: Check = (v) => Array.isArray(v) && v.length <= MAX_FILES && v.every(filePath);
+const message: Check = (v) => isName(v, LIMITS.message) && !/\p{Cc}/u.test(v); // One line, no control characters.
 
 /** The fields each message type must have, exactly; any other field rejects the message. */
 const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
@@ -110,6 +134,8 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   editColumn: { columnId: id, name, action },
   moveColumn: { columnId: id, delta: (v) => v === -1 || v === 1 },
   deleteColumn: { columnId: id },
+  commit: { cardId: id, paths: filePaths, message },
+  openFile: { path: filePath },
   finishMerge: {},
   abortMerge: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
@@ -188,6 +214,8 @@ export interface BoardDeps {
   openDocs?: () => readonly OpenDoc[];
   /** Asks the user to confirm with a button named `button`; resolves true to go ahead. */
   confirm?: (text: string, button: string) => Promise<boolean>;
+  /** Shows a changed file: a diff against HEAD, the file itself when HEAD has none, or HEAD's copy when it was deleted. */
+  openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted') => Promise<void>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
@@ -240,6 +268,7 @@ export class Board {
     // Read from Git every time, so a merge survives a reload and one started in a terminal shows too.
     const head = dir && repo === 'repo' ? await mergeHead(this.git, dir) : null;
     const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
+    const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
     const stored = this.deps.store.get(SECTION_KEY);
     return {
@@ -249,6 +278,7 @@ export class Board {
       currentBranch: branch,
       noBranch: repo === 'repo' ? null : NO_BRANCH[repo],
       merge,
+      review,
       notice: this.notice,
       busy: this.busy,
       section: (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview',
@@ -348,6 +378,10 @@ export class Board {
         d.columns.splice(d.columns.indexOf(col), 1);
         this.log('columnDeleted', { column: col.name });
         return true;
+      case 'commit':
+        return !!card && this.commit(card, m.paths, m.message.trim());
+      case 'openFile':
+        return this.openFile(m.path);
       case 'finishMerge':
         return this.finish();
       case 'abortMerge':
@@ -430,6 +464,7 @@ export class Board {
   private async move(card: Card, col: Column): Promise<boolean> {
     if (card.columnId === col.id) return false;
     if (col.action === 'start') return this.start(card, col);
+    if (col.action === 'review' && !(await this.onOwnBranch(card))) return false;
     if (col.action === 'merge') return this.merge(card, col);
     this.place(card, col);
     return true;
@@ -446,6 +481,57 @@ export class Board {
     this.place(card, col);
     this.notice = { kind: 'ok', text: `${r.created ? 'Created and switched to' : 'Switched to existing branch'} ${r.branch}.` };
     return true;
+  }
+
+  /** Whether the card's own branch is checked out; reports the block when it is not. Returns the repo's top level. */
+  private async onOwnBranch(card: Card): Promise<string | null> {
+    const root = await this.ready(card.title);
+    if (!root || (card.branch && (await currentBranch(this.git, root)) === card.branch)) return root;
+    const start = this.data.columns.find((c) => c.action === 'start')?.name ?? 'a column that starts work';
+    const text = card.branch ? `Switch to ${card.branch} first (move the card to ${start}).` : `This card has no branch yet. Move it to ${start} first.`;
+    this.blocked(card.title, "card's branch not checked out", `${text} Nothing was changed.`);
+    return null;
+  }
+
+  /** What the Review panel shows, or null when the current branch's card is not in a review column. */
+  private async review(dir: string, branch: string, base: string | null): Promise<Review | null> {
+    const card = this.data.cards.find((c) => c.branch === branch);
+    if (!card || this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return null;
+    const files = new Map<string, boolean>();
+    // A file can be listed twice (deletion staged, then created again); tracked wins.
+    for (const f of (await changedFiles(this.git, dir)) ?? []) files.set(f.path, files.get(f.path) || f.index !== '?');
+    const ahead = files.size === 0 && base ? ((await aheadBehind(this.git, dir, base, branch))?.ahead ?? null) : null;
+    const shown = [...files].slice(0, MAX_FILES).map(([path, tracked]) => ({ path, tracked }));
+    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base };
+  }
+
+  /** Commits the ticked files to the card's branch. The board itself does not change. */
+  private async commit(card: Card, paths: string[], text: string): Promise<boolean> {
+    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return this.fail('Move the card to a review column first. Nothing was changed.');
+    const root = await this.onOwnBranch(card);
+    if (!root) return false;
+    const r = await commitPaths(this.git, root, paths, text);
+    if (!r.ok) return this.refused(card.title, r);
+    this.log('committed', { branch: card.branch ?? '', card: card.title });
+    const count = new Set(paths).size;
+    this.notice = { kind: 'ok', text: `Committed ${count === 1 ? '1 file' : `${count} files`} to ${card.branch}.` };
+    return false;
+  }
+
+  /** Opens one changed file. Reads only, so unsaved files or a merge do not block it. */
+  private async openFile(file: string): Promise<boolean> {
+    const { dir } = this.deps;
+    const root = dir && gitAccess(dir, this.git.trusted()) === 'ok' ? await repoRoot(this.git, dir) : null;
+    const entry = root ? (await changedFiles(this.git, root))?.find((f) => f.path === file) : undefined;
+    if (!root || !entry) return this.fail(`${file} has no changes to show.`);
+    const full = path.join(root, file);
+    const how = entry.index === '?' || entry.index === 'A' ? 'file' : existsSync(full) ? 'diff' : 'deleted';
+    try {
+      await this.deps.openFile?.(full, how);
+    } catch {
+      this.fail(`Could not open ${file}.`);
+    }
+    return false;
   }
 
   /** The stored record of the merge in progress, only if it is about `head`, the commit Git is merging. */

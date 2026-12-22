@@ -2,10 +2,10 @@
 import { randomBytes } from 'node:crypto';
 
 /** Git actions a column can run when a card moves into it. */
-export const GIT_ACTIONS = ['none', 'start', 'merge'] as const;
+export const GIT_ACTIONS = ['none', 'start', 'review', 'merge'] as const;
 export type GitAction = (typeof GIT_ACTIONS)[number];
 
-export const LIMITS = { title: 200, description: 20_000, columnName: 50, columns: 20, cards: 500 } as const;
+export const LIMITS = { title: 200, description: 20_000, columnName: 50, message: 200, columns: 20, cards: 500 } as const;
 export const SCHEMA_VERSION = 1;
 
 export interface Column {
@@ -42,8 +42,8 @@ export function defaultBoard(): BoardData {
     ['Backlog', 'none'],
     ['To Do', 'none'],
     ['In Progress', 'start'],
-    ['Review', 'none'],
-    ['Done', 'none'],
+    ['Review', 'review'],
+    ['Done', 'merge'],
   ];
   return { version: SCHEMA_VERSION, columns: cols.map(([name, action]) => ({ id: newId(), name, action })), cards: [] };
 }
@@ -130,6 +130,7 @@ export const NO_BRANCH: Record<Exclude<RepoState, 'repo'>, string> = {
 /** The plain line under a column's name saying what moving a card there does in Git. */
 export function actionLine(action: GitAction, repo: RepoState, base: string | null): string {
   if (action === 'none') return 'No Git action';
+  if (action === 'review') return 'Review changes, then commit';
   if (action === 'merge') return `Merges into ${base ?? 'main'}`;
   if (repo === 'untrusted') return "Starts the card's branch (needs a trusted folder)";
   if (repo !== 'repo') return "Starts the card's branch (needs a Git repository)";

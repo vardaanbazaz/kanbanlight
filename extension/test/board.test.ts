@@ -185,7 +185,7 @@ test('board: a move into In Progress switches branch; other moves do no Git work
   const dir = repo();
   const board = await load(dir);
   const card = await addCard(board, 'Fix login');
-  await move(board, card, 'Review');
+  await move(board, card, 'Backlog');
   assert.equal(g(dir, 'branch', '--show-current').trim(), 'main');
   assert.equal(card.branch, null);
   await move(board, card, 'In Progress');
@@ -316,7 +316,7 @@ test('columns: add, rename, reorder, and the delete rules', async () => {
   const board = await load(null);
   const names = (): string[] => board.data.columns.map((c) => c.name);
   assert.deepEqual(names(), ['Backlog', 'To Do', 'In Progress', 'Review', 'Done']);
-  assert.deepEqual(board.data.columns.map((c) => c.action), ['none', 'none', 'start', 'none', 'none']);
+  assert.deepEqual(board.data.columns.map((c) => c.action), ['none', 'none', 'start', 'review', 'merge']);
   await board.handle({ type: 'moveColumn', columnId: colId(board, 'Backlog'), delta: -1 }); // Already first.
   await board.handle({ type: 'moveColumn', columnId: colId(board, 'Done'), delta: -1 });
   await board.handle({ type: 'editColumn', columnId: colId(board, 'To Do'), name: ' Next ', action: 'none' });
@@ -325,7 +325,7 @@ test('columns: add, rename, reorder, and the delete rules', async () => {
   await board.handle({ type: 'deleteColumn', columnId: colId(board, 'Review') });
   assert.ok(names().includes('Review'));
   assert.match(board.notice?.text ?? '', /Move or delete the cards in "Review" first/);
-  await move(board, card, 'Done');
+  await move(board, card, 'Next');
   await board.handle({ type: 'deleteColumn', columnId: colId(board, 'Review') });
   assert.equal(board.notice?.text, undefined);
   assert.deepEqual(names(), ['Backlog', 'Next', 'In Progress', 'Done']);
@@ -400,6 +400,9 @@ test('messages from the webview are validated', () => {
     { type: 'editColumn', columnId: 'a1', name: 'n', action: 'none' },
     { type: 'moveColumn', columnId: 'a1', delta: -1 },
     { type: 'deleteColumn', columnId: 'a1' },
+    { type: 'commit', cardId: 'a1', paths: ['a.txt', '-x', 'ü n/b'], message: 'm'.repeat(200) },
+    { type: 'commit', cardId: 'a1', paths: [], message: 'm' },
+    { type: 'openFile', path: 'a.txt' },
     { type: 'finishMerge' },
     { type: 'abortMerge' },
     { type: 'section', section: 'overview' },
@@ -426,6 +429,15 @@ test('messages from the webview are validated', () => {
     { type: 'addColumn', name: 'n', action: 'rebase' },
     { type: 'moveColumn', columnId: 'a1', delta: 2 },
     { type: 'abortMerge', cardId: 'a1' },
+    { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: '  ' },
+    { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: 'm'.repeat(201) },
+    { type: 'commit', cardId: 'a1', paths: ['a.txt'], message: 'one\ntwo' },
+    { type: 'commit', cardId: 'a1', paths: 'a.txt', message: 'm' },
+    { type: 'commit', cardId: 'a1', paths: [1], message: 'm' },
+    { type: 'commit', cardId: 'a1', paths: Array(1001).fill('a'), message: 'm' },
+    { type: 'openFile', path: '' },
+    { type: 'openFile', path: 'a\0b' },
+    { type: 'openFile', path: 'a'.repeat(4097) },
     { type: 'section' },
     { type: 'section', section: 'settings' },
     { type: 'section', section: 'Overview' },
@@ -450,7 +462,7 @@ test('activity: every card, column and branch event is recorded with names only'
   const card = await addCard(board, 'Fix login');
   await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description' });
   await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '' });
-  await move(board, card, 'Review');
+  await move(board, card, 'Backlog');
   await move(board, card, 'In Progress');
   await move(board, card, 'Review');
   g(dir, 'switch', '-q', 'main');
@@ -463,9 +475,9 @@ test('activity: every card, column and branch event is recorded with names only'
   assert.deepEqual(stored(store), [
     { type: 'cardCreated', card: 'Fix login', column: 'To Do' },
     { type: 'cardRenamed', from: 'Fix login', to: 'Fix sign in' },
-    { type: 'cardMoved', card: 'Fix sign in', from: 'To Do', to: 'Review' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'To Do', to: 'Backlog' },
     { type: 'branchCreated', branch: 'kl/fix-sign-in', card: 'Fix sign in' },
-    { type: 'cardMoved', card: 'Fix sign in', from: 'Review', to: 'In Progress' },
+    { type: 'cardMoved', card: 'Fix sign in', from: 'Backlog', to: 'In Progress' },
     { type: 'cardMoved', card: 'Fix sign in', from: 'In Progress', to: 'Review' },
     { type: 'branchSwitched', branch: 'kl/fix-sign-in', card: 'Fix sign in' },
     { type: 'cardMoved', card: 'Fix sign in', from: 'Review', to: 'In Progress' },

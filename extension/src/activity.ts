@@ -15,6 +15,7 @@ const FIELDS = {
   columnDeleted: ['column'],
   branchCreated: ['branch', 'card'],
   branchSwitched: ['branch', 'card'],
+  committed: ['branch', 'card'],
   merged: ['branch', 'card'],
   mergeConflict: ['branch', 'card'],
   mergeFinished: ['branch', 'card'],
@@ -83,6 +84,8 @@ export function describe(e: ActivityEvent): string {
       return `Branch ${e.branch} created for "${e.card}"`;
     case 'branchSwitched':
       return `Switched to ${e.branch} for "${e.card}"`;
+    case 'committed':
+      return `Commit on ${e.branch} for "${e.card}"`;
     case 'merged':
       return `Merge ${subject(e)} done`;
     case 'mergeConflict':

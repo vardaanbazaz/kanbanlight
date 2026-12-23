@@ -4,6 +4,24 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-22: Board schema 2 holds every Phase 2 field, and boards can be exported, imported and deleted
+- **Decision:** the board schema goes from 1 to 2 once, with every Phase 2 field added now and empty by default: labels on the board, and labels, due date, pull request link and sample flag on each card. `migrate` in `extension/src/model.ts` upgrades a version 1 board on load and on import. A board from a newer schema is refused.
+- Card descriptions already existed with a limit of 20,000 characters, so that limit stays.
+- The activity log and the merge record get a version of their own, still 1. They shared the board's number, so raising it would have discarded every saved activity log.
+- Export holds the board only: no activity and no merge record. Import and "Delete all data" ask first, run no Git, and are refused during a merge. They know about a merge from the last refresh, or from the stored merge record when the folder is not trusted.
+- The export dialog starts in the home folder, so a board does not land in the repository by default.
+- **Why:** one schema change means the labels, pull request and sample board work needs no further migration. Export, import and delete put users in control of data that otherwise lives only in VS Code's storage.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** recorded at the time.
+
+### 2026-12-22: Stranger test 1 took 4 minutes, so Phase 2 makes the board visual
+- **Decision:** the first test of Phase 1 with a new person missed the target: they found it good but took 4 minutes, against a target of 2. Phase 2 makes the board visual and puts the steps on the Board page. The test is run again after Phase 2 with a new person, with the same 2-minute target.
+- **Why:** the board was not visual enough, so the person had to read everything, and the steps and features were in another tab with no tutorial.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** recorded at the time.
+
 ### 2026-12-22: The Git layer can commit and merge, and the board runs the card-to-merge loop
 - **Decision:** the extension may also run `add`, `commit`, `merge`, `diff`, `log`, `rev-list`, `branch -d` and `merge --abort`. The allowlist checks the exact arguments of every command, not only the subcommand.
 - Hooks: repository hooks run on commit and merge as they do in normal Git. That is acceptable only because the trust gate already blocks untrusted folders. Commit and merge get 60 seconds; a timeout is reported and never retried.

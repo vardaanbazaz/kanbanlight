@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Board, OpenDoc, parseMessage } from './board';
@@ -43,6 +44,8 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     openDocs,
     confirm,
     openFile: (fsPath, how) => openFile(api, fsPath, how),
+    saveFile,
+    pickFile,
   });
   // The command may have run again while the board loaded; TypeScript cannot see that across the await.
   const opened = panel as vscode.WebviewPanel | undefined;
@@ -78,6 +81,20 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
 /** A modal the user answers with `button` or Cancel (Esc). */
 async function confirm(text: string, button: string): Promise<boolean> {
   return (await vscode.window.showWarningMessage(text, { modal: true }, button)) === button;
+}
+
+/** Starts in the home folder, so an export does not land in the repository by default. */
+async function saveFile(name: string, text: string): Promise<boolean> {
+  const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(homedir(), name)), filters: { JSON: ['json'] } });
+  if (!uri) return false;
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
+  return true;
+}
+
+async function pickFile(): Promise<{ size: number; read: () => Promise<Uint8Array> } | null> {
+  const uri = (await vscode.window.showOpenDialog({ canSelectMany: false, filters: { JSON: ['json'] }, openLabel: 'Import' }))?.[0];
+  if (!uri) return null;
+  return { size: (await vscode.workspace.fs.stat(uri)).size, read: async () => vscode.workspace.fs.readFile(uri) };
 }
 
 /** Shows a changed file beside the board. Without the Git extension there is no HEAD copy, so the file just opens. */
@@ -122,6 +139,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <button type="button" data-section="board">Board</button>
 <button type="button" data-section="branches">Branches</button>
 <button type="button" data-section="activity">Activity</button>
+<button type="button" data-section="settings">Settings</button>
 </nav>
 <div id="content">
 <div id="merge" role="status" hidden>
@@ -155,6 +173,24 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <main id="activity" hidden>
 <h1>Activity</h1>
 <div id="activity-body"></div>
+</main>
+<main id="settings" hidden>
+<h1>Settings</h1>
+<section>
+<h2>Export board</h2>
+<p>Saves the columns, cards and labels to a JSON file. The activity log is not included.</p>
+<button id="export-board" type="button">Export board…</button>
+</section>
+<section>
+<h2>Import board</h2>
+<p>Replaces this board with one from an export file, after a question. Git is not touched.</p>
+<button id="import-board" type="button">Import board…</button>
+</section>
+<section>
+<h2>Delete all data</h2>
+<p>Deletes everything KanbanLight stored for this workspace, after a question. Git branches and files are not touched.</p>
+<button id="delete-all" type="button">Delete all data…</button>
+</section>
 </main>
 </div>
 <dialog id="dialog"></dialog>

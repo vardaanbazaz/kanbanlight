@@ -29,7 +29,33 @@ import {
   repoRoot,
   startBranch,
 } from './git';
-import { BoardData, CARD_BRANCH, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, MAX_FILES, MergeRecord, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, parseMerge, uniqueBranch } from './model';
+import {
+  BoardData,
+  CARD_BRANCH,
+  Card,
+  Column,
+  GIT_ACTIONS,
+  GitAction,
+  ID,
+  LIMITS,
+  MAX_FILES,
+  MAX_IMPORT_BYTES,
+  MergeRecord,
+  NO_BRANCH,
+  RECORD_VERSION,
+  RepoState,
+  actionLine,
+  defaultBoard,
+  exportText,
+  isName,
+  migrate,
+  newCardFields,
+  newId,
+  parseBoard,
+  parseExport,
+  parseMerge,
+  uniqueBranch,
+} from './model';
 
 export interface Notice {
   kind: 'ok' | 'error';
@@ -80,7 +106,7 @@ export interface Review {
   base: string | null;
 }
 
-export const SECTIONS = ['overview', 'board', 'branches', 'activity'] as const;
+export const SECTIONS = ['overview', 'board', 'branches', 'activity', 'settings'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** What the Overview shows: the card owning the current branch, card counts, the latest events. */
@@ -131,6 +157,9 @@ export type InboundMessage =
   | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
   | { type: 'abortMerge' }
+  | { type: 'exportBoard' }
+  | { type: 'importBoard' }
+  | { type: 'deleteAll' }
   | { type: 'section'; section: Section };
 
 type Check = (v: unknown) => boolean;
@@ -164,6 +193,9 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   deleteBranch: { branch: cardBranch },
   finishMerge: {},
   abortMerge: {},
+  exportBoard: {},
+  importBoard: {},
+  deleteAll: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
 };
 
@@ -220,7 +252,11 @@ function real(p: string): string {
 export interface Store {
   get(key: string): unknown;
   update(key: string, value: unknown): PromiseLike<void>;
+  keys(): readonly string[];
 }
+
+/** Every key KanbanLight stores starts with this. */
+const KEY_PREFIX = 'kanbanlight.';
 
 export const STORE_KEY = 'kanbanlight.board';
 export const UNREADABLE_KEY = 'kanbanlight.board.unreadable';
@@ -245,20 +281,33 @@ export interface BoardDeps {
    * was deleted, or a conflicted file to edit.
    */
   openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict') => Promise<void>;
+  /** Asks where to save `text`, suggesting `name`, and writes it there. False when the user cancelled. */
+  saveFile?: (name: string, text: string) => Promise<boolean>;
+  /** Asks for a file to import. Null when the user cancelled. `read` runs only once `size` is known to be fine. */
+  pickFile?: () => Promise<{ size: number; read: () => Promise<Uint8Array> } | null>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
+
+/** "1 card", "2 cards". */
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+const contents = (d: BoardData): string => [count(d.columns.length, 'column'), count(d.cards.length, 'card'), count(d.labels.length, 'label')].join(', ');
 
 export class Board {
   notice: Notice | null = null;
   busy = false;
   /** Set when an event was recorded during the current change, so it is saved even if the board was not. */
   private logged = false;
+  /** Whether Git was merging at the last refresh; null when Git has not been asked or may not run. */
+  private merging: boolean | null = null;
 
   private constructor(
     private readonly deps: BoardDeps,
-    readonly data: BoardData,
-    readonly activity: ActivityData,
+    public data: BoardData,
+    public activity: ActivityData,
   ) {
     this.git = { path: deps.gitPath, trusted: () => deps.trusted?.() ?? false };
   }
@@ -275,12 +324,13 @@ export class Board {
     const activity = parseActivity(structuredClone(rawActivity));
     if (!activity && rawActivity !== undefined) await deps.store.update(ACTIVITY_UNREADABLE_KEY, rawActivity);
     const raw: unknown = deps.store.get(STORE_KEY);
-    const saved = parseBoard(structuredClone(raw));
-    const board = new Board(deps, saved ?? defaultBoard(), activity ?? { version: SCHEMA_VERSION, events: [] });
+    const { raw: current, newer } = migrate(structuredClone(raw));
+    const saved = parseBoard(current);
+    const board = new Board(deps, saved ?? defaultBoard(), activity ?? { version: RECORD_VERSION, events: [] });
     if (!saved) {
       if (raw !== undefined) {
         await deps.store.update(UNREADABLE_KEY, raw);
-        board.notice = { kind: 'error', text: `The saved board could not be read, so a new one was started. The old data is kept in workspace storage under ${UNREADABLE_KEY}.` };
+        board.notice = { kind: 'error', text: `${newer ? 'The saved board was made by a newer KanbanLight' : 'The saved board could not be read'}, so a new one was started. The old data is kept in workspace storage under ${UNREADABLE_KEY}.` };
       }
       await deps.store.update(STORE_KEY, board.data);
     }
@@ -296,6 +346,7 @@ export class Board {
     const base = dir && repo === 'repo' ? await defaultBranch(this.git, dir) : null;
     // Read from Git every time, so a merge survives a reload and one started in a terminal shows too.
     const head = dir && repo === 'repo' ? await mergeHead(this.git, dir) : null;
+    this.merging = repo === 'untrusted' ? null : head !== null;
     const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
     const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
@@ -382,7 +433,7 @@ export class Board {
       case 'addCard':
         if (!col) return false;
         if (d.cards.length >= LIMITS.cards) return this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
-        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null });
+        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null, ...newCardFields() });
         this.log('cardCreated', { card: m.title.trim(), column: col.name });
         return true;
       case 'editCard':
@@ -438,7 +489,74 @@ export class Board {
         return this.finish();
       case 'abortMerge':
         return this.abort();
+      case 'exportBoard':
+        return this.exportBoard();
+      case 'importBoard':
+        return this.importBoard();
+      case 'deleteAll':
+        return this.deleteAll();
     }
+  }
+
+  private async exportBoard(): Promise<false> {
+    const at = new Date(this.now());
+    const day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    const text = exportText(this.data);
+    try {
+      if (!(await this.deps.saveFile?.(`kanbanlight-board-${day}.json`, text))) return false;
+    } catch {
+      return this.fail('The board could not be saved to that file.');
+    }
+    const large = Buffer.byteLength(text) > MAX_IMPORT_BYTES ? ' The file is larger than 1 MB, so Import board will not accept it.' : '';
+    this.notice = { kind: 'ok', text: `Exported the board (${contents(this.data)}).${large}` };
+    return false;
+  }
+
+  /**
+   * Refuses to replace or delete the board during a merge, whose card would be lost. Runs no Git: it goes
+   * by the last refresh, or by the stored record when Git could not be asked.
+   */
+  private midMerge(): boolean {
+    if (!(this.merging ?? parseMerge(this.deps.store.get(MERGE_KEY)) !== null)) return false;
+    this.fail('Finish or abort the merge first. Nothing was changed.');
+    return true;
+  }
+
+  private async importBoard(): Promise<boolean> {
+    if (this.midMerge()) return false;
+    const tooLarge = 'This file is larger than 1 MB. Nothing was changed.';
+    let text: string;
+    try {
+      const file = await this.deps.pickFile?.();
+      if (!file) return false;
+      if (file.size > MAX_IMPORT_BYTES) return this.fail(tooLarge);
+      const bytes = await file.read();
+      if (bytes.byteLength > MAX_IMPORT_BYTES) return this.fail(tooLarge); // It grew since its size was read.
+      text = new TextDecoder().decode(bytes);
+    } catch {
+      return this.fail('This file could not be read. Nothing was changed.');
+    }
+    const next = parseExport(text);
+    if (typeof next === 'string') return this.fail(`${next} Nothing was changed.`);
+    const question = `Replace the current board (${count(this.data.cards.length, 'card')}) with the imported one (${count(next.cards.length, 'card')})? This cannot be undone.`;
+    if (!(await this.confirm(`${question}\n\nCurrent board: ${contents(this.data)}.\nImported board: ${contents(next)}.`, 'Replace'))) return false;
+    if (this.midMerge()) return false; // One may have started while the question was open.
+    this.data = next;
+    this.notice = { kind: 'ok', text: `Imported a board with ${contents(next)}.` };
+    return true;
+  }
+
+  /** Forgets everything KanbanLight stored for this workspace and starts an empty board. Runs no Git. */
+  private async deleteAll(): Promise<boolean> {
+    if (this.midMerge()) return false;
+    const what = `the board (${contents(this.data)}), the activity log, the merge record and every other KanbanLight setting for this workspace`;
+    if (!(await this.confirm(`Delete all KanbanLight data? This deletes ${what}. Your Git branches and files are not touched. This cannot be undone.`, 'Delete all data'))) return false;
+    if (this.midMerge()) return false;
+    for (const key of this.deps.store.keys().filter((k) => k.startsWith(KEY_PREFIX))) await this.deps.store.update(key, undefined);
+    this.data = defaultBoard();
+    this.activity = { version: RECORD_VERSION, events: [] };
+    this.notice = { kind: 'ok', text: 'All KanbanLight data for this workspace was deleted.' };
+    return true; // Saves the new board.
   }
 
   private fail(text: string): false {
@@ -658,7 +776,7 @@ export class Board {
     // Saved before Git starts, so a window closed mid-merge still knows the card.
     let record: MergeRecord | null = null;
     const r = await mergeBranch(this.git, root, branch, async (head) => {
-      record = { version: SCHEMA_VERSION, cardId: card.id, columnId: col.id, branch, head, files: [] };
+      record = { version: RECORD_VERSION, cardId: card.id, columnId: col.id, branch, head, files: [] };
       await this.deps.store.update(MERGE_KEY, record);
     });
     if (r.ok) {

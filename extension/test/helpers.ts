@@ -66,6 +66,7 @@ export function memStore(): BoardDeps['store'] & { raw: Map<string, string> } {
   const raw = new Map<string, string>();
   return {
     raw,
+    keys: () => [...raw.keys()],
     get: (k) => (raw.has(k) ? JSON.parse(raw.get(k) as string) : undefined),
     update: async (k, v) => void (v === undefined ? raw.delete(k) : raw.set(k, JSON.stringify(v))),
   };

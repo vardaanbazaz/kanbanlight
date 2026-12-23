@@ -35,6 +35,10 @@ button:disabled { cursor: default; opacity: 0.5; }
 .menu { position: absolute; right: 0; top: 100%; z-index: 1; display: flex; flex-direction: column; min-width: 120px; padding: 2px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent)); border-radius: 3px; }
 .menu button { background: transparent; color: inherit; text-align: left; border-radius: 0; }
 .menu button:hover, .menu button:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
+#settings { max-width: 640px; }
+#settings section { padding: 8px 0 12px; border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
+#settings h2 { font-size: 1em; margin: 0; }
+#settings p { margin: 4px 0 8px; opacity: 0.85; }
 header { display: flex; align-items: baseline; gap: 16px; }
 h1 { font-size: 1.3em; margin: 0 0 8px; }
 #branch { font-family: var(--vscode-editor-font-family); opacity: 0.85; }

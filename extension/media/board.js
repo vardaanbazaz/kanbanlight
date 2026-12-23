@@ -14,7 +14,7 @@
   const dialog = document.getElementById('dialog');
   const rail = document.getElementById('rail');
   const railButtons = Array.from(rail.querySelectorAll('button'));
-  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity') };
+  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity'), settings: document.getElementById('settings') };
   const branchesBody = document.getElementById('branches-body');
   const activityBody = document.getElementById('activity-body');
   const overviewBody = document.getElementById('overview-body');
@@ -409,6 +409,9 @@
   });
   document.getElementById('merge-finish').addEventListener('click', () => send({ type: 'finishMerge' }));
   document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
+  for (const [id, type] of [['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
+    document.getElementById(id).addEventListener('click', () => send({ type }));
+  }
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();

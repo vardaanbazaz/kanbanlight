@@ -369,7 +369,7 @@ test('storage: the board survives a reload; first run seeds the default board', 
   const b = await Board.load({ gitPath: 'git', dir, store, trusted: () => true });
   assert.deepEqual(b.data, a.data);
   assert.notEqual(b.data, a.data);
-  assert.equal(JSON.parse(store.raw.get(STORE_KEY) as string).version, 1);
+  assert.equal(JSON.parse(store.raw.get(STORE_KEY) as string).version, 2);
   const v = await b.view();
   assert.equal(v.cards[0].branch, 'kl/fix-login');
   assert.equal(v.cards[0].branch, v.currentBranch); // The page highlights this card as active.
@@ -411,6 +411,10 @@ test('messages from the webview are validated', () => {
     { type: 'section', section: 'board' },
     { type: 'section', section: 'branches' },
     { type: 'section', section: 'activity' },
+    { type: 'section', section: 'settings' },
+    { type: 'exportBoard' },
+    { type: 'importBoard' },
+    { type: 'deleteAll' },
   ];
   for (const m of ok) assert.deepEqual(parseMessage(m), m, JSON.stringify(m));
   for (const bad of [
@@ -447,7 +451,8 @@ test('messages from the webview are validated', () => {
     { type: 'openFile', path: 'a\0b' },
     { type: 'openFile', path: 'a'.repeat(4097) },
     { type: 'section' },
-    { type: 'section', section: 'settings' },
+    { type: 'importBoard', path: '/etc/passwd' },
+    { type: 'deleteAll', confirmed: true },
     { type: 'section', section: 'Overview' },
     { type: 'section', section: 1 },
     { type: 'section', section: 'board', extra: true },
@@ -547,7 +552,7 @@ test('activity: capped at 1,000 events, oldest dropped first', async () => {
   assert.deepEqual(kept.at(-1), { type: 'columnRenamed', from: `n${MAX_EVENTS - 1}`, to: `n${MAX_EVENTS}` });
 });
 
-test('storage: activity survives a reload under the board schema version; bad activity is kept aside', async () => {
+test('storage: activity survives a reload under its own version; bad activity is kept aside', async () => {
   const store = memStore();
   let t = 1_000;
   const a = await Board.load({ gitPath: 'git', dir: null, store, now: () => t++ });
@@ -625,7 +630,7 @@ test('section: remembered per workspace, even while a change runs, and defaults 
   board.busy = false;
   assert.equal(store.get(SECTION_KEY), 'board');
   assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
-  await store.update(SECTION_KEY, 'settings');
+  await store.update(SECTION_KEY, 'nowhere');
   assert.equal((await board.view()).section, 'overview');
   assert.equal(stored(store).length, 0); // Not an activity event.
 });

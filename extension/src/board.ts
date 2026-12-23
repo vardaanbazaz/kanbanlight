@@ -161,6 +161,7 @@ const BLOCKED: Record<Reason, string> = {
   'git-error': 'git error',
   'no-remote': 'no GitHub remote named origin',
   'remote-changed': 'remote changed',
+  'push-url': 'origin pushes to a different URL',
   'not-ahead': 'no commits to push',
   'not-pushed': 'branch not pushed',
   'gh-missing': 'gh not installed',

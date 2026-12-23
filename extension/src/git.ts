@@ -59,7 +59,7 @@ export function allowed([command, ...a]: readonly string[]): boolean {
     case 'push':
       return a.length === 3 && same(a.slice(0, 2), '-u', 'origin') && CARD_BRANCH.test(a[2]);
     case 'remote':
-      return same(a, 'get-url', 'origin');
+      return same(a, 'get-url', 'origin') || same(a, 'get-url', '--push', '--all', 'origin');
     case 'rev-list': {
       if (a.length === 2) {
         const branch = a[1].slice(a[1].lastIndexOf('..refs/heads/') + 13);
@@ -96,6 +96,7 @@ export type Reason =
   | 'git-error'
   | 'no-remote'
   | 'remote-changed'
+  | 'push-url'
   | 'not-ahead'
   | 'not-pushed'
   | 'gh-missing'
@@ -505,11 +506,17 @@ export async function planPush(runner: GitRunner, dir: string, branch: string, p
   const url = origin.stdout.trim();
   const slug = origin.code === 0 ? parse(url) : null;
   if (!slug) return no('no-remote', 'This repository has no GitHub remote named origin');
+  const shown = stripCredentials(url);
+  // `pushurl` and `pushInsteadOf` can send a push to other places than the URL the user is asked about.
+  const targets = await git(runner, dir, ['remote', 'get-url', '--push', '--all', 'origin']);
+  if (targets.code !== 0 || !targets.stdout.trim().split(/\r?\n/).every((t) => stripCredentials(t.trim()) === shown)) {
+    return no('push-url', 'Git is set to push origin to a different URL (pushurl or pushInsteadOf)');
+  }
   const base = await defaultBranch(runner, dir);
   if (!base) return no('no-base', 'This repository has no main or master branch');
   if (!((await aheadBehind(runner, dir, base, branch))?.ahead ?? 0)) return no('not-ahead', `No commits ahead of ${base}`);
   const r = await git(runner, dir, ['rev-list', '--count', `refs/remotes/origin/${branch}..refs/heads/${branch}`]);
-  return { ok: true, url: stripCredentials(url), slug, base, unpushed: r.code === 0 ? Number(r.stdout) : null };
+  return { ok: true, url: shown, slug, base, unpushed: r.code === 0 ? Number(r.stdout) : null };
 }
 
 /** Pushes one local card branch to `origin`. Never forced: Git refuses when the remote branch has other commits. */

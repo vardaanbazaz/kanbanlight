@@ -104,14 +104,15 @@ test('allowlist: only the exact push, remote and rev-list forms', async () => {
   g(bare, 'init', '-q', '--bare');
   g(dir, 'remote', 'add', 'origin', bare);
   g(dir, 'branch', 'kl/x');
-  assert.ok(allowed(['push', '-u', 'origin', 'kl/x']) && allowed(['remote', 'get-url', 'origin']));
+  assert.ok(allowed(['push', '-u', 'origin', 'kl/x']) && allowed(['remote', 'get-url', 'origin']) && allowed(['remote', 'get-url', '--push', '--all', 'origin']));
   assert.ok(allowed(['rev-list', '--count', 'refs/remotes/origin/kl/x..refs/heads/kl/x']));
   const flags = ['--force', '-f', '--force-with-lease', '--force-with-lease=kl/x', '--force-if-includes', '--delete', '-d', '--mirror', '--all', '--tags', '--follow-tags', '--prune', '--no-verify', '--receive-pack=x', '-o'];
   const refused = [
     ...flags.flatMap((f) => [['push', f, 'origin', 'kl/x'], ['push', '-u', f, 'kl/x'], ['push', '-u', 'origin', f], ['push', '-u', 'origin', 'kl/x', f], ['push', '-u', f, 'origin', 'kl/x']]),
     ...['+kl/x', 'kl/x:kl/x', ':kl/x', 'kl/x:main', 'main', 'HEAD', 'refs/heads/kl/x', 'kl/*', ''].map((r) => ['push', '-u', 'origin', r]),
     ['push', '-u', 'upstream', 'kl/x'], ['push', '-u', bare, 'kl/x'], ['push', 'origin', 'kl/x'], ['push', '-u', 'origin'], ['push', '-u', 'origin', 'kl/x', 'kl/y'],
-    ['remote'], ['remote', 'get-url', 'upstream'], ['remote', 'set-url', 'origin', 'x'], ['remote', 'add', 'x', 'y'], ['remote', 'get-url', '--all', 'origin'],
+    ['remote'], ['remote', 'get-url', 'upstream'], ['remote', 'set-url', 'origin', 'x'], ['remote', 'add', 'x', 'y'], ['remote', 'get-url', '--all', 'origin'], ['remote', 'get-url', '--push', 'origin'],
+    ['remote', 'get-url', '--all', '--push', 'origin'], ['remote', 'get-url', '--push', '--all', 'upstream'], ['remote', 'get-url', '--push', '--all', 'origin', 'x'], ['remote', 'set-url', '--push', 'origin', 'x'],
     ['rev-list', '--count', 'refs/remotes/origin/kl/x..refs/heads/kl/y'], ['rev-list', '--count', '--all'], ['rev-list', '--count', 'refs/heads/kl/x'],
   ];
   for (const args of refused) {
@@ -201,6 +202,51 @@ test('push: a declined question, no commits, no GitHub remote, and a moved remot
   }
   assert.deepEqual([flat.asked, other.asked], [[], []]);
   assert.deepEqual(calls(), []);
+});
+
+test('a push URL other than the one shown blocks push and Open PR', unix, async () => {
+  const c = await setup();
+  const other = tmpDir();
+  g(other, 'init', '-q', '--bare');
+  const config = (...args: string[]) => g(c.dir, 'config', ...args);
+  const reason = 'Git is set to push origin to a different URL (pushurl or pushInsteadOf)';
+  const blocked = async (): Promise<void> => {
+    assert.deepEqual(await buttons(c), { push: reason, pr: reason, link: null });
+    for (const act of [push, createPr]) {
+      await act(c);
+      assert.deepEqual(c.board.notice, { kind: 'error', text: reason });
+      assert.deepEqual(stored(c.store).at(-1), { type: 'gitBlocked', card: 'Fix login', reason: 'origin pushes to a different URL' });
+    }
+    assert.deepEqual([c.asked, calls(), g(other, 'for-each-ref')], [[], [], '']);
+  };
+  config('remote.origin.pushurl', other);
+  await blocked();
+  config('--unset', 'remote.origin.pushurl');
+  config(`url.${other}.pushInsteadOf`, c.bare);
+  await blocked();
+  config('--unset', `url.${other}.pushInsteadOf`);
+  config('--add', 'remote.origin.pushurl', c.bare); // The same URL first, then another one.
+  config('--add', 'remote.origin.pushurl', other);
+  await blocked();
+  assert.equal(c.refs(), '');
+  config('--unset-all', 'remote.origin.pushurl');
+  config('remote.origin.pushurl', c.bare);
+  await push(c);
+  assert.equal(c.board.notice?.kind, 'ok');
+  assert.match(c.refs(), /refs\/heads\/kl\/fix-login\n$/);
+  assert.equal((await buttons(c))?.pr, null);
+
+  // Set while the question is open.
+  config('--unset-all', 'remote.origin.pushurl');
+  const late: Case = await setup({
+    confirm: async () => {
+      g(late.dir, 'config', 'remote.origin.pushurl', other);
+      return true;
+    },
+  });
+  await push(late);
+  assert.equal(late.board.notice?.text, reason);
+  assert.deepEqual([late.refs(), g(other, 'for-each-ref')], ['', '']);
 });
 
 test('push: a remote with other commits refuses, is never forced, and the message is short and clean', unix, async () => {

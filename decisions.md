@@ -5,9 +5,10 @@ Newest first. Each entry records what was decided, the reason given at the time,
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
 ### 2026-12-23: The board can push a card branch and open a pull request, on github.com only
-- **Decision:** the Git allowlist gains `push -u origin <kl/ branch>`, `remote get-url origin` and `rev-list --count refs/remotes/origin/<branch>..refs/heads/<branch>`. A second allowlist in `extension/src/github.ts` covers `gh auth status`, `gh pr view` and `gh pr create`, each in one exact form. Force, delete, refspecs with `+` or `:`, every other flag and every other remote are refused.
+- **Decision:** the Git allowlist gains `push -u origin <kl/ branch>`, `remote get-url origin`, `remote get-url --push --all origin` and `rev-list --count refs/remotes/origin/<branch>..refs/heads/<branch>`. A second allowlist in `extension/src/github.ts` covers `gh auth status`, `gh pr view` and `gh pr create`, each in one exact form. Force, delete, refspecs with `+` or `:`, every other flag and every other remote are refused.
 - `--repo` is always the owner and repository parsed from `origin`, so the pull request goes where the question said. Only github.com remotes count; anything else, GitHub Enterprise included, is "no GitHub remote".
 - Push and Open PR ask first. After the answer every check runs again, and a remote that changed meanwhile is refused.
+- Push and Open PR are refused when any push URL of `origin` differs from the URL in the question (`pushurl`, `pushInsteadOf`, or several push URLs). Credentials are ignored in the comparison.
 - Choices made where the request left them open:
   - `gh` runs in the home folder with `GH_HOST=github.com`, so neither the open folder nor another configured host can redirect it.
   - An https remote with credentials in it is accepted; the credentials are removed before anything is shown.
@@ -17,7 +18,7 @@ Some entries were written after the fact. They say so in **Source**. Where nobod
   - `gh` is asked only once the branch is pushed, so its reasons show after "Push the branch first".
 - **Why:** pushing is the first action that leaves the computer. Exact argument forms and a question that names the destination keep it to one branch and one place. Using the user's own `gh` means the extension never handles a token.
 - **Alternatives considered:** Not recorded.
-- **Tradeoff accepted:** the question shows the URL from `remote get-url origin`. A separate push URL (`remote.origin.pushurl` or `pushInsteadOf`) sends the push elsewhere without the question saying so. Reading it needs one more allowed command.
+- **Tradeoff accepted:** someone who fetches over https and pushes over ssh cannot push from the board, even when both URLs are the same repository.
 - **Source:** made-now.
 
 ### 2026-12-23: Labels and due dates on cards; the page filters, the host works out each card's state

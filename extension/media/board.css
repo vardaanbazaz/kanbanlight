@@ -35,6 +35,14 @@ button:disabled { cursor: default; opacity: 0.5; }
 .menu { position: absolute; right: 0; top: 100%; z-index: 1; display: flex; flex-direction: column; min-width: 120px; padding: 2px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent)); border-radius: 3px; }
 .menu button { background: transparent; color: inherit; text-align: left; border-radius: 0; }
 .menu button:hover, .menu button:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
+#steps { display: flex; flex-wrap: wrap; gap: 4px 20px; list-style: none; margin: 0 0 8px; padding: 4px 0; font-size: 0.9em; }
+#steps li { display: flex; align-items: center; gap: 4px; }
+#sample { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding: 4px 10px; border: 1px dashed var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; }
+#steps[hidden], #sample[hidden] { display: none; }
+.icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.icon.start { color: var(--vscode-charts-blue, #3b7ddd); }
+.icon.review { color: var(--vscode-charts-orange, #d9822b); }
+.icon.merge { color: var(--vscode-charts-green, #3a9d4a); }
 #filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
 #filters input, #filters select, .new-label input, .new-label select { padding: 2px 6px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -86,7 +94,9 @@ h1 { font-size: 1.3em; margin: 0 0 8px; }
 .column { background: var(--vscode-sideBar-background); border-radius: 6px; padding: 8px; min-height: 240px; }
 .column-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap; }
 .column h2 { font-size: 0.95em; margin: 0; overflow-wrap: anywhere; }
-.column .action { font-size: 0.85em; opacity: 0.8; margin: 4px 0 8px; }
+.column.drop { outline: 2px dashed var(--vscode-focusBorder); }
+.column.drop .action { opacity: 1; font-weight: 600; }
+.column .action { display: flex; gap: 4px; overflow-wrap: anywhere; font-size: 0.85em; opacity: 0.8; margin: 4px 0 8px; }
 .tools .menu-button { padding: 0 6px; background: transparent; color: var(--vscode-foreground); }
 button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
 .card { background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-widget-border, transparent); border-radius: 4px; padding: 8px; margin-bottom: 8px; cursor: pointer; overflow-wrap: anywhere; }

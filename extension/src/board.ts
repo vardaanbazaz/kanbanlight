@@ -54,6 +54,8 @@ import {
   PR_URL,
   RECORD_VERSION,
   RepoState,
+  SAMPLE_TITLES,
+  UiState,
   actionLine,
   defaultBoard,
   dueState,
@@ -67,6 +69,8 @@ import {
   parseBoard,
   parseExport,
   parseMerge,
+  parseUi,
+  sampleCard,
   uniqueBranch,
 } from './model';
 
@@ -83,6 +87,8 @@ export interface BoardView {
   currentBranch: string | null;
   /** Why currentBranch is null ('No folder open', 'Folder not trusted', 'Not a Git repository'); null when it is not. */
   noBranch: string | null;
+  /** The branch cards merge into; null without one, or when Git cannot be asked. */
+  base: string | null;
   /** The merge in progress, whoever started it: its card's title (null if not from the board) and how many files conflict. */
   merge: { card: string | null; conflicts: number } | null;
   review: Review | null;
@@ -92,13 +98,15 @@ export interface BoardView {
   overview: Overview;
   /** The whole log, newest first. `result` is null for events that ran no Git. */
   activity: Array<{ text: string; when: string; result: Result | null }>;
-  /** Read only while the Branches page is the one shown; null otherwise, or when there is no repository. */
+  stepsCollapsed: boolean;
+  /** Read only while the Branches page or the Overview is the one shown; null otherwise, or when there is no repository. */
   branches: { base: string | null; rows: BranchRow[] } | null;
 }
 
 /** `unknown` is a card with a branch while Git cannot be asked. */
 export type BranchState = 'none' | 'progress' | 'merged' | 'unknown';
-export type CardView = Card & { overdue: boolean; thisWeek: boolean; branchState: BranchState };
+/** `startBranch` is the branch starting work would use; null when the title gives none or Git cannot be asked. */
+export type CardView = Card & { overdue: boolean; thisWeek: boolean; branchState: BranchState; startBranch: string | null };
 
 export interface BranchRow {
   name: string;
@@ -108,6 +116,8 @@ export interface BranchRow {
   behind: number | null;
   subject: string;
   when: string;
+  /** Not merged, and the last commit is more than STALE_DAYS old. */
+  stale: boolean;
   current: boolean;
 }
 
@@ -137,6 +147,7 @@ export interface Overview {
 }
 
 export const RECENT = 10;
+const STALE_DAYS = 14;
 /** Conflicted files opened for the user when a merge stops; the notice names them. */
 const MAX_OPENED = 10;
 
@@ -191,6 +202,9 @@ export type InboundMessage =
   | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
   | { type: 'abortMerge' }
+  | { type: 'dismissSample' }
+  | { type: 'restoreSample' }
+  | { type: 'steps'; collapsed: boolean }
   | { type: 'exportBoard' }
   | { type: 'importBoard' }
   | { type: 'deleteAll' }
@@ -237,6 +251,9 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   deleteBranch: { branch: cardBranch },
   finishMerge: {},
   abortMerge: {},
+  dismissSample: {},
+  restoreSample: {},
+  steps: { collapsed: (v) => typeof v === 'boolean' },
   exportBoard: {},
   importBoard: {},
   deleteAll: {},
@@ -309,6 +326,7 @@ export const ACTIVITY_UNREADABLE_KEY = 'kanbanlight.activity.unreadable';
 /** The card a merge in progress belongs to, so the banner survives a window reload. */
 export const MERGE_KEY = 'kanbanlight.merge';
 export const SECTION_KEY = 'kanbanlight.section';
+export const UI_KEY = 'kanbanlight.ui';
 
 export interface BoardDeps {
   gitPath: string;
@@ -337,6 +355,11 @@ export interface BoardDeps {
   now?: () => number;
 }
 
+function freeBranch(title: string, taken: ReadonlySet<string>): string | null {
+  const base = branchNameFor(title);
+  return base && uniqueBranch(base, taken);
+}
+
 const GH_CACHE_MS = 30_000;
 
 /** "1 card", "2 cards". */
@@ -362,12 +385,15 @@ export class Board {
     public activity: ActivityData,
   ) {
     this.git = { path: deps.gitPath, trusted: () => deps.trusted?.() ?? false };
+    this.ui = parseUi(deps.store.get(UI_KEY));
+    if (deps.store.get(UI_KEY) === undefined) this.ui.stepsCollapsed = this.hasMerged(); // A board from before the steps existed.
   }
 
   private readonly git: GitRunner;
+  private ui: UiState;
 
   /**
-   * Reads the saved board, or seeds the default one on first run. Saved data that fails validation is
+   * Reads the saved board, or seeds the default one on first run, with the sample cards in To Do. Saved data that fails validation is
    * copied to UNREADABLE_KEY, never silently dropped, and a new board is started. Activity that fails
    * validation is copied to ACTIVITY_UNREADABLE_KEY in the same way, without touching the board.
    */
@@ -380,6 +406,7 @@ export class Board {
     const saved = parseBoard(current);
     const board = new Board(deps, saved ?? defaultBoard(), activity ?? { version: RECORD_VERSION, events: [] });
     if (!saved) {
+      if (raw === undefined && !board.ui.dismissed) board.addSamples(board.data.columns[1]);
       if (raw !== undefined) {
         await deps.store.update(UNREADABLE_KEY, raw);
         board.notice = { kind: 'error', text: `${newer ? 'The saved board was made by a newer KanbanLight' : 'The saved board could not be read'}, so a new one was started. The old data is kept in workspace storage under ${UNREADABLE_KEY}.` };
@@ -402,26 +429,31 @@ export class Board {
     const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
     const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
-    const states = await this.branchStates(dir && repo === 'repo' ? dir : null, base);
+    const existing = dir && repo === 'repo' ? await cardBranchNames(this.git, dir) : null;
+    const states = await this.branchStates(dir, existing, base);
+    const taken = existing && this.takenBranches(existing);
+    const startBranch = (c: Card): string | null => c.branch ?? (taken && freeBranch(c.title, taken));
     const today = localDay(now);
     const last = this.data.columns.at(-1)?.id;
     const stored = this.deps.store.get(SECTION_KEY);
     const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
     const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
-    const branches = dir && repo === 'repo' && section === 'branches' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
+    const branches = dir && repo === 'repo' && (section === 'branches' || section === 'overview') ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
-      cards: this.data.cards.map((c) => ({ ...c, labels: [...c.labels], branchState: states.get(c.id) ?? 'none', ...dueState(c.due, today, c.columnId === last) })),
+      cards: this.data.cards.map((c) => ({ ...c, labels: [...c.labels], branchState: states.get(c.id) ?? 'none', startBranch: existing && startBranch(c), ...dueState(c.due, today, c.columnId === last) })),
       labels: this.data.labels.map((l) => ({ ...l })),
       currentBranch: branch,
       noBranch: repo === 'repo' ? null : NO_BRANCH[repo],
+      base,
       merge,
       review,
       notice: this.notice,
       busy: this.busy,
       section,
       activity,
+      stepsCollapsed: this.ui.stepsCollapsed,
       branches,
       overview: {
         currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
@@ -433,15 +465,14 @@ export class Board {
 
   /**
    * Each card's branch state. Merged needs all of: the branch exists, the card is in a column that merges,
-   * and the branch has nothing the default branch lacks. `dir` is null when Git cannot be asked.
+   * and the branch has nothing the default branch lacks. `existing` is null when Git cannot be asked.
    */
-  private async branchStates(dir: string | null, base: string | null): Promise<Map<string, BranchState>> {
+  private async branchStates(dir: string | null, existing: ReadonlySet<string> | null, base: string | null): Promise<Map<string, BranchState>> {
     const states = new Map<string, BranchState>();
-    const existing = dir ? await cardBranchNames(this.git, dir) : null;
     for (const c of this.data.cards) {
       if (!c.branch || (existing && !existing.has(c.branch))) continue;
       let state: BranchState = existing ? 'progress' : 'unknown';
-      if (dir && base && this.data.columns.find((x) => x.id === c.columnId)?.action === 'merge') {
+      if (dir && existing && base && this.data.columns.find((x) => x.id === c.columnId)?.action === 'merge') {
         if ((await aheadBehind(this.git, dir, base, c.branch))?.ahead === 0) state = 'merged';
       }
       states.set(c.id, state);
@@ -460,6 +491,7 @@ export class Board {
         behind: count?.behind ?? null,
         subject: b.subject,
         when: ago(b.at, now),
+        stale: !!count && count.ahead > 0 && now - b.at > STALE_DAYS * 86_400_000,
         current: b.name === current,
       });
     }
@@ -472,6 +504,8 @@ export class Board {
 
   /** Records one event; it is saved with the change that made it. */
   private log<T extends EventType>(type: T, fields: EventFields<T>): void {
+    // The first merge means the steps are understood. Later ones leave them as the user set them.
+    if ((type === 'merged' || type === 'mergeFinished') && !this.hasMerged()) this.ui.stepsCollapsed = true;
     append(this.activity.events, { at: this.now(), type, ...fields } as ActivityEvent);
     this.logged = true;
   }
@@ -484,20 +518,35 @@ export class Board {
   async handle(msg: InboundMessage): Promise<void> {
     // The section is a page setting, not a board change, so it is saved even while a change runs.
     if (msg.type === 'section') return void (await this.deps.store.update(SECTION_KEY, msg.section));
+    if (msg.type === 'steps') {
+      this.ui.stepsCollapsed = msg.collapsed;
+      return this.saveUi();
+    }
     if (msg.type === 'ready' || this.busy) return;
     this.busy = true;
     this.logged = false;
     try {
       this.notice = null;
       if (await this.apply(msg)) await this.deps.store.update(STORE_KEY, this.data);
-      if (this.logged) await this.deps.store.update(ACTIVITY_KEY, this.activity);
+      if (this.logged) {
+        await this.deps.store.update(ACTIVITY_KEY, this.activity);
+        await this.saveUi();
+      }
     } finally {
       this.busy = false;
     }
   }
 
+  private hasMerged(): boolean {
+    return this.activity.events.some((e) => e.type === 'merged' || e.type === 'mergeFinished');
+  }
+
+  private async saveUi(): Promise<void> {
+    await this.deps.store.update(UI_KEY, this.ui);
+  }
+
   /** Returns true when the board changed and needs saving. */
-  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' }>): Promise<boolean> {
+  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' | 'steps' }>): Promise<boolean> {
     const d = this.data;
     const card = 'cardId' in m ? d.cards.find((c) => c.id === m.cardId) : undefined;
     const col = 'columnId' in m ? d.columns.find((c) => c.id === m.columnId) : undefined;
@@ -517,6 +566,7 @@ export class Board {
         card.description = m.description;
         card.labels = this.knownLabels(m.labels);
         card.due = m.due;
+        card.sample = false; // Edited, so it is the user's own now and dismissing the samples keeps it.
         return true;
       case 'addLabel': {
         const name = m.name.trim();
@@ -587,6 +637,10 @@ export class Board {
         return this.finish();
       case 'abortMerge':
         return this.abort();
+      case 'dismissSample':
+        return this.dismissSample();
+      case 'restoreSample':
+        return this.restoreSample();
       case 'exportBoard':
         return this.exportBoard();
       case 'importBoard':
@@ -594,6 +648,33 @@ export class Board {
       case 'deleteAll':
         return this.deleteAll();
     }
+  }
+
+  /** Adds the sample cards whose titles are not on the board yet, as far as the card limit allows. Returns how many. */
+  private addSamples(col: Column): number {
+    const { cards } = this.data;
+    const titles = SAMPLE_TITLES.filter((t) => !cards.some((c) => c.title === t)).slice(0, LIMITS.cards - cards.length);
+    for (const t of titles) cards.push(sampleCard(this.freshId(), t, col.id));
+    return titles.length;
+  }
+
+  private restoreSample(): boolean {
+    const col = this.data.columns[0];
+    const added = this.addSamples(col);
+    if (added > 0) this.notice = { kind: 'ok', text: `Added ${count(added, 'sample card')} to ${col.name}.` };
+    else if (this.data.cards.length >= LIMITS.cards) this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
+    else this.notice = { kind: 'ok', text: 'The sample cards are already on the board.' };
+    return added > 0;
+  }
+
+  /** Removes the sample cards that have no branch. The others stay as normal cards. Runs no Git. */
+  private async dismissSample(): Promise<boolean> {
+    for (const c of this.data.cards.filter((x) => x.sample && !x.branch)) this.log('cardDeleted', { card: c.title });
+    this.data.cards = this.data.cards.filter((c) => !c.sample || c.branch);
+    for (const c of this.data.cards) c.sample = false;
+    this.ui.dismissed = true;
+    await this.saveUi();
+    return true;
   }
 
   private async exportBoard(): Promise<false> {
@@ -652,6 +733,8 @@ export class Board {
     for (const key of this.deps.store.keys().filter((k) => k.startsWith(KEY_PREFIX))) await this.deps.store.update(key, undefined);
     this.data = defaultBoard();
     this.activity = { version: RECORD_VERSION, events: [] };
+    this.ui = { dismissed: true, stepsCollapsed: false }; // Asked for an empty board, so no sample cards.
+    await this.saveUi();
     this.notice = { kind: 'ok', text: 'All KanbanLight data for this workspace was deleted.' };
     return true; // Saves the new board.
   }
@@ -682,16 +765,13 @@ export class Board {
    */
   async branchFor(card: Card): Promise<string | null> {
     if (card.branch) return card.branch;
-    const base = branchNameFor(card.title);
-    if (!base) return null;
-    const taken = new Set(this.data.cards.flatMap((c) => (c !== card && c.branch ? [c.branch] : [])));
     const { dir } = this.deps;
-    let name = uniqueBranch(base, taken);
-    while (dir && (await branchExists(this.git, dir, name))) {
-      taken.add(name);
-      name = uniqueBranch(base, taken);
-    }
-    return name;
+    return freeBranch(card.title, this.takenBranches(dir ? await cardBranchNames(this.git, dir) : new Set()));
+  }
+
+  /** Branch names a card without a branch cannot get: those in the repo and those other cards own. */
+  private takenBranches(existing: ReadonlySet<string>): Set<string> {
+    return new Set([...existing, ...this.data.cards.flatMap((c) => (c.branch ? [c.branch] : []))]);
   }
 
   private place(card: Card, col: Column): void {

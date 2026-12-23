@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { ACTIVITY_KEY, Board, BoardDeps, MERGE_KEY, SECTION_KEY, STORE_KEY, UNREADABLE_KEY } from '../src/board';
+import { ACTIVITY_KEY, Board, BoardDeps, MERGE_KEY, SECTION_KEY, STORE_KEY, UI_KEY, UNREADABLE_KEY } from '../src/board';
 import { BoardData, LIMITS, MAX_IMPORT_BYTES, exportText, isDate, migrate, parseBoard, parseExport } from '../src/model';
 import { addCard, colId, g, load, memStore, move, repo, snapshot } from './helpers';
 
@@ -275,7 +275,8 @@ test('delete all data: every kanbanlight key goes, an empty default board is lef
   assert.equal(gitAsked, 0);
   assert.equal(snapshot(dir), before);
   assert.match(asked[0], /the board \(5 columns, 1 card, 0 labels\), the activity log, the merge record/);
-  assert.deepEqual([...store.raw.keys()].sort(), [STORE_KEY, 'other.key']);
+  assert.deepEqual([...store.raw.keys()].sort(), [STORE_KEY, UI_KEY, 'other.key']);
+  assert.deepEqual(store.get(UI_KEY), { dismissed: true, stepsCollapsed: false });
   assert.deepEqual(board.data.columns.map((c) => c.name), ['Backlog', 'To Do', 'In Progress', 'Review', 'Done']);
   assert.deepEqual([board.data.cards, board.data.labels, board.activity.events], [[], [], []]);
   assert.deepEqual((await load(dir, { store })).data, board.data);

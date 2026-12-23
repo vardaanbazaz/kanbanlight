@@ -30,6 +30,17 @@
   const pushWhy = document.getElementById('review-push-why');
   const prButton = document.getElementById('review-pr');
   const prWhy = document.getElementById('review-pr-why');
+  const stepsEl = document.getElementById('steps');
+  const stepsToggle = document.getElementById('steps-toggle');
+  const sampleEl = document.getElementById('sample');
+  // One path per column action, drawn on a 16 by 16 grid.
+  const ICONS = {
+    none: 'M3 8h10',
+    start: 'M5 5v6M5 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2M11 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M11 5c0 3-6 2-6 5',
+    review: 'M3 8l3 3l7-7',
+    merge: 'M5 5v6M5 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 5c0 3 2 4 5 4M11 8a1 1 0 1 0 0 2a1 1 0 1 0 0-2',
+  };
+  let dragging = null; // The card being dragged, for the drop hints.
   const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'];
   const labelsBody = document.getElementById('labels-body');
   const filters = { text: document.getElementById('filter-text'), label: document.getElementById('filter-label'), due: document.getElementById('filter-due'), branch: document.getElementById('filter-branch') };
@@ -50,6 +61,18 @@
     if (cls) e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  }
+
+  /** The icon of a column action. The words beside it say the same, so it is hidden from screen readers. */
+  function icon(action) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'icon ' + action);
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', ICONS[action]);
+    svg.append(path);
+    return svg;
   }
 
   function button(text, onClick, hint) {
@@ -323,10 +346,61 @@
     return trigger;
   }
 
+  /** What dropping `card` on a column would do. */
+  function dropHint(card, col, base) {
+    if (col.action === 'start') return card.startBranch === null ? col.actionText : 'Drop to start ' + card.startBranch;
+    if (col.action === 'review') return 'Drop to review changes';
+    if (col.action === 'merge') return 'Drop to merge into ' + (base || 'main');
+    return 'No Git action';
+  }
+
+  function renderSteps(state) {
+    stepsEl.hidden = state.stepsCollapsed;
+    stepsToggle.setAttribute('aria-expanded', String(!state.stepsCollapsed));
+    stepsEl.replaceChildren(
+      ...[['start', 'In Progress', 'branch'], ['review', 'Review', 'commit'], ['merge', 'Done', 'merge']].map(([action, name, result], i) => {
+        const col = state.columns.find((c) => c.action === action);
+        const li = el('li');
+        li.append(icon(action), el('span', '', i + 1 + ' ' + (col ? col.name : name) + ' = ' + result));
+        return li;
+      }),
+    );
+    sampleEl.hidden = !state.cards.some((c) => c.sample);
+  }
+
+  /** Overview: every card branch against the default branch, the stale ones, and the cards with a pull request link. */
+  function overviewLists(state) {
+    const parts = [];
+    const add = (heading, items, none) => {
+      parts.push(el('h2', '', heading));
+      if (items.length === 0) return parts.push(el('p', 'muted', none));
+      const list = el('ul', 'events');
+      for (const [text, end] of items) {
+        const li = el('li');
+        li.append(el('span', 'what', text), typeof end === 'string' ? el('span', 'when', end) : end);
+        list.append(li);
+      }
+      parts.push(list);
+    };
+    const data = state.branches;
+    const rows = data ? data.rows : [];
+    const missing = data ? null : state.noBranch === null ? 'Loading…' : state.noBranch;
+    add('Branches', rows.map((b) => [b.name, compared(b, data.base)]), missing || 'No kl/ branches yet.');
+    add('Stale branches', rows.filter((b) => b.stale).map((b) => [b.name, 'last commit ' + b.when]), missing || 'None. A branch is stale when it is not merged and its last commit is older than 14 days.');
+    const linked = state.cards.filter((c) => c.pr);
+    add('Cards with a PR link', linked.map((c) => [c.title, button('PR link #' + c.pr.slice(c.pr.lastIndexOf('/') + 1), () => send({ type: 'openPr', cardId: c.id }), c.pr)]), 'None.');
+    return parts;
+  }
+
+  function compared(b, base) {
+    return b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
+  }
+
   function renderOverview(state) {
     const o = state.overview;
     const parts = [];
-    if (state.cards.length === 0) {
+    const samples = state.cards.some((c) => c.sample);
+    if (state.cards.length === 0 || samples) {
       const empty = el('div', 'empty');
       const open = button('Open Board', () => {
         show('board', true);
@@ -334,7 +408,7 @@
       });
       const start = state.columns.find((c) => c.action === 'start');
       const eg = start ? ', such as ' + start.name : '';
-      empty.append(el('p', '', 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
+      empty.append(el('p', '', samples ? 'Sample cards are waiting in Board. Each title says what to do.' : 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
       parts.push(empty);
     }
     const facts = el('dl', 'facts');
@@ -351,7 +425,7 @@
       tr.append(el('td', '', row.column), el('td', 'num', String(row.count)));
       table.tBodies[0].append(tr);
     }
-    parts.push(table, el('h2', '', 'Recent activity'));
+    parts.push(table, ...overviewLists(state), el('h2', '', 'Recent activity'));
     if (o.recent.length === 0) parts.push(el('p', 'muted', 'Nothing recorded yet.'));
     else {
       const list = el('ol', 'events');
@@ -379,11 +453,10 @@
     for (const b of data.rows) {
       const li = el('li');
       const info = el('div');
-      const counts = b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + data.base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
       info.append(
         el('code', '', b.name),
         el('div', '', b.card === null ? 'no card' : b.card),
-        el('div', 'muted', counts),
+        el('div', 'muted', compared(b, data.base)),
         el('div', 'muted', b.subject + ' · ' + b.when),
       );
       const actions = el('div', 'branch-actions');
@@ -491,6 +564,7 @@
     }
     renderLabels(state.labels);
     renderLabelFilter(state.labels);
+    renderSteps(state);
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
     noticeEl.hidden = !state.notice;
     if (state.notice) {
@@ -511,7 +585,14 @@
       const tools = el('div', 'tools');
       tools.append(columnMenu(colData, i, state.columns.length, tools));
       head.append(el('h2', '', colData.name), tools);
-      col.append(head, el('p', 'action', colData.actionText));
+      const line = el('p', 'action');
+      const lineText = el('span', '', colData.actionText);
+      line.append(icon(colData.action), lineText);
+      const hint = (on) => {
+        col.classList.toggle('drop', on);
+        lineText.textContent = on ? dropHint(dragging, colData, state.base) : colData.actionText;
+      };
+      col.append(head, line);
       for (const card of state.cards.filter((c) => c.columnId === id && matches(c))) {
         const active = card.branch !== null && card.branch === state.currentBranch;
         const c = el('article', active ? 'card active' : 'card');
@@ -531,7 +612,11 @@
           c.append(pr);
         }
         if (active) c.append(el('div', 'here', 'Current branch'));
-        c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', card.id));
+        c.addEventListener('dragstart', (e) => {
+          e.dataTransfer.setData('text/plain', card.id);
+          dragging = card;
+        });
+        c.addEventListener('dragend', () => (dragging = null));
         c.addEventListener('click', () => cardDialog(card));
         c.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' && e.target === c) cardDialog(card); // Not for a button inside the card.
@@ -540,10 +625,16 @@
       }
       col.append(button('Add card', () => cardDialog(null, id)));
       col.addEventListener('dragover', (e) => {
-        if (!waiting) e.preventDefault();
+        if (waiting) return;
+        e.preventDefault();
+        if (dragging && dragging.columnId !== id) hint(true);
+      });
+      col.addEventListener('dragleave', (e) => {
+        if (!col.contains(e.relatedTarget)) hint(false);
       });
       col.addEventListener('drop', (e) => {
         e.preventDefault();
+        hint(false);
         const cardId = e.dataTransfer.getData('text/plain');
         if (cardId) send({ type: 'move', cardId: cardId, columnId: id });
       });
@@ -579,9 +670,10 @@
     for (const f of Object.values(filters)) f.value = '';
     if (last) renderBoard(last);
   });
-  for (const [id, type] of [['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
+  for (const [id, type] of [['sample-dismiss', 'dismissSample'], ['restore-sample', 'restoreSample'], ['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
     document.getElementById(id).addEventListener('click', () => send({ type }));
   }
+  stepsToggle.addEventListener('click', () => vscode.postMessage({ type: 'steps', collapsed: !stepsEl.hidden })); // Not a board change, so not send().
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();

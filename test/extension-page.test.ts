@@ -18,6 +18,7 @@ const card = (id: string, title: string, more: object = {}) => ({
   overdue: false,
   thisWeek: false,
   branchState: 'none',
+  startBranch: null,
   ...more,
 });
 const state = {
@@ -35,6 +36,8 @@ const state = {
   ],
   currentBranch: 'main',
   noBranch: null,
+  base: 'main',
+  stepsCollapsed: false,
   merge: null,
   review: null,
   notice: null,
@@ -141,4 +144,74 @@ test('the GitHub buttons follow the host: a plain reason when off, a message whe
   expect(press('.card .pr')).toEqual([{ type: 'openPr', cardId: 'a3' }]);
   expect(dialog.open).toBe(false); // The card itself did not open.
   expect(document.querySelector('a')).toBeNull();
+});
+
+const update = (more: object) => window.dispatchEvent(new MessageEvent('message', { data: { ...state, ...more } }));
+
+test('the steps strip, its ? button and the sample banner follow the host', () => {
+  update({});
+  expect([...document.querySelectorAll('#steps li')].map((l) => l.textContent)).toEqual(['1 In Progress = branch', '2 Review = commit', '3 Done = merge']);
+  expect(document.querySelectorAll('#steps svg[aria-hidden="true"]').length).toBe(3);
+  expect($('#sample').hidden).toBe(true);
+  $('#steps-toggle').click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'steps', collapsed: true });
+  update({ stepsCollapsed: true, cards: [card('s1', 'Try me', { sample: true })] });
+  expect($('#steps').hidden).toBe(true);
+  expect($('#steps-toggle').getAttribute('aria-expanded')).toBe('false');
+  $('#steps-toggle').click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'steps', collapsed: false });
+  expect($('#sample').hidden).toBe(false);
+  expect($('#overview-body .empty').textContent).toBe('Sample cards are waiting in Board. Each title says what to do.Open Board');
+  $('#sample-dismiss').click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'dismissSample' });
+  update({});
+  $('#restore-sample').click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'restoreSample' });
+});
+
+test('while a card is dragged, the column under it says what the drop does', () => {
+  const columns = [
+    { id: 'c1', name: 'To Do', action: 'none', actionText: 'No Git action' },
+    { id: 'c2', name: 'Doing', action: 'start', actionText: 'Starts work on a branch' },
+    { id: 'c3', name: 'Check', action: 'review', actionText: 'Review changes, then commit' },
+    { id: 'c4', name: 'Done', action: 'merge', actionText: 'Merges into main' },
+    { id: 'c5', name: 'Later', action: 'none', actionText: 'No Git action' },
+  ];
+  const drag = (startBranch: string | null) => {
+    update({ columns, cards: [card('a1', 'Fix login', { startBranch })] });
+    const start = new Event('dragstart', { bubbles: true });
+    Object.assign(start, { dataTransfer: { setData: () => undefined } });
+    $('#board .card').dispatchEvent(start);
+    return [...document.querySelectorAll('.column')].map((col) => {
+      col.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+      const text = col.querySelector('.action')!.textContent;
+      const on = col.classList.contains('drop');
+      col.dispatchEvent(new MouseEvent('dragleave', { relatedTarget: document.body }));
+      return [text, on, col.querySelector('.action')!.textContent];
+    });
+  };
+  expect(drag('kl/fix-login')).toEqual([
+    ['No Git action', false, 'No Git action'], // The card's own column: a drop does nothing.
+    ['Drop to start kl/fix-login', true, 'Starts work on a branch'],
+    ['Drop to review changes', true, 'Review changes, then commit'],
+    ['Drop to merge into main', true, 'Merges into main'],
+    ['No Git action', true, 'No Git action'],
+  ]);
+  expect(drag(null)[1][0]).toBe('Starts work on a branch');
+  expect([...document.querySelectorAll('.column .action svg')].map((i) => i.getAttribute('class'))).toEqual(['icon none', 'icon start', 'icon review', 'icon merge', 'icon none']);
+});
+
+test('the Overview lists branches, stale ones and PR links', () => {
+  const row = (name: string, more: object) => ({ name, card: null, ahead: 2, behind: 1, subject: 's', when: '15 days ago', stale: false, current: false, ...more });
+  const pr = 'https://github.com/o/r/pull/12';
+  update({ cards: [card('a1', 'Fix login', { pr })], branches: { base: 'main', rows: [row('kl/old', { stale: true }), row('kl/done', { ahead: 0 })] } });
+  const after = (heading: string) => [...document.querySelectorAll('#overview-body h2')].find((h) => h.textContent === heading)!.nextElementSibling!;
+  const items = (heading: string) => [...after(heading).children].map((li) => [...li.children].map((c) => c.textContent));
+  expect(items('Branches')).toEqual([['kl/old', '2 ahead, 1 behind main · not merged'], ['kl/done', '0 ahead, 1 behind main · merged']]);
+  expect(items('Stale branches')).toEqual([['kl/old', 'last commit 15 days ago']]);
+  expect(items('Cards with a PR link')).toEqual([['Fix login', 'PR link #12']]);
+  after('Cards with a PR link').querySelector('button')!.click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'openPr', cardId: 'a1' });
+  update({ noBranch: 'Folder not trusted', currentBranch: null });
+  expect(after('Branches').textContent).toBe('Folder not trusted');
 });

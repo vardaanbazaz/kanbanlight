@@ -75,6 +75,26 @@ export function defaultBoard(): BoardData {
   return { version: SCHEMA_VERSION, columns: cols.map(([name, action]) => ({ id: newId(), name, action })), labels: [], cards: [] };
 }
 
+/** The cards that show a new user how the board works. Each title says what to do with it. */
+export const SAMPLE_TITLES = ['Try me: drag to In Progress', 'Then drag me to Review', 'Then drag me to Done'] as const;
+
+export function sampleCard(id: string, title: string, columnId: string): Card {
+  return { id, title, description: '', columnId, branch: null, ...newCardFields(), sample: true };
+}
+
+/** What the page remembers about its help. Kept apart from the board and never exported. */
+export interface UiState {
+  /** The sample cards were removed, so they are not made again. */
+  dismissed: boolean;
+  stepsCollapsed: boolean;
+}
+
+/** Validates the stored page state; anything off counts as a first visit. */
+export function parseUi(raw: unknown): UiState {
+  const ok = isObject(raw) && hasKeys(raw, 'dismissed,stepsCollapsed') && typeof raw.dismissed === 'boolean' && typeof raw.stepsCollapsed === 'boolean';
+  return ok ? { dismissed: raw.dismissed as boolean, stepsCollapsed: raw.stepsCollapsed as boolean } : { dismissed: false, stepsCollapsed: false };
+}
+
 /** True for a string that, trimmed, is 1..max characters long. */
 export function isName(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.trim().length > 0 && v.length <= max;

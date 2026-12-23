@@ -23,6 +23,10 @@ An optional Node.js CLI can send commands to an open board over a local WebSocke
 - **Light and dark mode.** The board follows the system setting until you use the toggle.
 - **Local storage:** board data is stored in the browser's IndexedDB. The branch list, including a copy of the board from when each branch was created, is stored in `localStorage`. Your board is stored only in this browser; KanbanLight has no server and collects nothing (the host keeps standard request logs). Clearing this site's data deletes everything. On the hosted site, images from other sites in card descriptions do not load; when you run the app yourself, they load from the sites that host them. While the CLI bridge runs, it sends card text to every program connected to it.
 - **CLI bridge commands:** `serve`, `add`, `branch`, `switch` / `checkout`, `compare` / `diff` and `exit-diff`. See [cli/README.md](cli/README.md).
+- **VS Code extension, board data** (in development, `extension/`): export, import and delete the board from its Settings page.
+- **VS Code extension, finding cards:** labels, due dates, search and filters.
+- **VS Code extension, GitHub:** push a card's branch and open its pull request, through the GitHub CLI (`gh`).
+- **VS Code extension, guidance:** sample cards, a steps strip, a hint of what each drop will do, and an Overview of branches and pull request links.
 
 ---
 

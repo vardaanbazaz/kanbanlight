@@ -541,7 +541,8 @@ test('branches page: rows, switch, and delete only from main; the card loses jus
   const asked: string[] = [];
   let answer = false;
   const { dir, board, card, store } = await setup((d) => commit(d, 'b.txt', 'new\n'), undefined, { confirm: async (t) => (asked.push(t), answer) });
-  assert.equal((await board.view()).branches, null); // Git is read for them only while the page is shown.
+  await board.handle({ type: 'section', section: 'board' });
+  assert.equal((await board.view()).branches, null); // Git is read for them only while the page or the Overview is shown.
   await board.handle({ type: 'section', section: 'branches' });
   g(dir, 'branch', 'kl/loose', 'main');
   const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);

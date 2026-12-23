@@ -154,7 +154,12 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <div id="overview-body"></div>
 </main>
 <main id="board-view" hidden>
-<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button><button id="steps-toggle" type="button" aria-controls="steps" aria-label="How the board works" title="How the board works">?</button></header>
+<ol id="steps" aria-label="How the board works"></ol>
+<div id="sample" hidden>
+<span>These sample cards show how the board works. Cards that already have a branch are kept.</span>
+<button id="sample-dismiss" type="button">Remove sample cards</button>
+</div>
 <div id="filters" role="search">
 <input id="filter-text" type="search" maxlength="200" placeholder="Search cards" aria-label="Search cards">
 <select id="filter-label" aria-label="Filter by label"><option value="">Any label</option></select>
@@ -203,6 +208,11 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <section>
 <h2>Labels</h2>
 <div id="labels-body"></div>
+</section>
+<section>
+<h2>Sample board</h2>
+<p>Adds the three sample cards to the first column. Nothing is deleted.</p>
+<button id="restore-sample" type="button">Restore sample board</button>
 </section>
 <section>
 <h2>Export board</h2>

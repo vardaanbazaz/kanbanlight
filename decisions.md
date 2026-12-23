@@ -4,6 +4,22 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-24: The board explains itself with sample cards, a steps strip and drop hints
+- **Decision:** a first open seeds three sample cards in To Do whose titles say what to do. The Board page has a three-step strip, an icon and colour per column action, and a hint on the column under a dragged card. The Overview lists branches, stale branches and cards with a PR link, with no charts.
+- `kanbanlight.ui` holds whether the samples were dismissed and whether the steps are collapsed. It is validated and never exported. "Delete all data" resets it with the samples dismissed.
+- Choices made where the request left them open:
+  - Editing a sample card makes it a normal card, so removing the samples never loses what someone typed.
+  - Only the first merge collapses the steps; opened again with "?", they stay open. A board that had merged before the strip existed starts collapsed.
+  - While sample cards are on the board, the Overview points to the Board page, since a first open lands on the Overview.
+  - The strip uses the names of the board's own columns, falling back to In Progress, Review and Done.
+  - A card's own column shows no hint, because a drop there does nothing.
+  - A start column shows its usual line instead of a branch name when Git cannot run or the title gives no name.
+  - The Overview keeps the current branch, the counts and recent activity it already had. It reads commit dates through the `log` form already allowed, so the Git allowlist does not change.
+- **Why:** the first test with a new person took 4 minutes because everything had to be read, and the steps were in another tab.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** the Overview is the default page, so opening the board now runs two Git reads per card branch.
+- **Source:** made-now.
+
 ### 2026-12-23: The board can push a card branch and open a pull request, on github.com only
 - **Decision:** the Git allowlist gains `push -u origin <kl/ branch>`, `remote get-url origin`, `remote get-url --push --all origin` and `rev-list --count refs/remotes/origin/<branch>..refs/heads/<branch>`. A second allowlist in `extension/src/github.ts` covers `gh auth status`, `gh pr view` and `gh pr create`, each in one exact form. Force, delete, refspecs with `+` or `:`, every other flag and every other remote are refused.
 - `--repo` is always the owner and repository parsed from `origin`, so the pull request goes where the question said. Only github.com remotes count; anything else, GitHub Enterprise included, is "no GitHub remote".

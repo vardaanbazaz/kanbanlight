@@ -283,7 +283,7 @@ test('branch: renaming a card keeps the branch it was given', async () => {
   const board = await load(dir);
   const card = await addCard(board, 'Fix login');
   await move(board, card, 'In Progress');
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Repair sign in', description: 'details' });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Repair sign in', description: 'details', labels: [], due: null });
   assert.equal(card.title, 'Repair sign in');
   assert.equal(card.branch, 'kl/fix-login');
   await move(board, card, 'Review');
@@ -363,7 +363,7 @@ test('storage: the board survives a reload; first run seeds the default board', 
   assert.equal(a.data.cards.length, 0);
   assert.ok(store.raw.has(STORE_KEY));
   const card = await addCard(a, 'Fix login');
-  await a.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'Line one\nLine two' });
+  await a.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'Line one\nLine two', labels: [], due: null });
   await move(a, card, 'In Progress');
   await a.handle({ type: 'addColumn', name: 'Blocked', action: 'none' });
   const b = await Board.load({ gitPath: 'git', dir, store, trusted: () => true });
@@ -393,8 +393,8 @@ test('messages from the webview are validated', () => {
   const ok = [
     { type: 'ready' },
     { type: 'move', cardId: 'c1', columnId: 'done' },
-    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(200), description: 'd'.repeat(20_000) },
-    { type: 'editCard', cardId: 'a1', title: 't', description: '' },
+    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(200), description: 'd'.repeat(20_000), labels: [], due: null },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: null },
     { type: 'deleteCard', cardId: 'a1' },
     { type: 'addColumn', name: 'n'.repeat(50), action: 'start' },
     { type: 'editColumn', columnId: 'a1', name: 'n', action: 'none' },
@@ -413,6 +413,8 @@ test('messages from the webview are validated', () => {
     { type: 'section', section: 'activity' },
     { type: 'section', section: 'settings' },
     { type: 'exportBoard' },
+    { type: 'addLabel', name: 'Bug', color: 'red' },
+    { type: 'deleteLabel', labelId: 'a1' },
     { type: 'importBoard' },
     { type: 'deleteAll' },
   ];
@@ -428,9 +430,9 @@ test('messages from the webview are validated', () => {
     { type: 'ready', extra: true },
     { type: 'run', cmd: 'git reset --hard' },
     { type: 'toString' },
-    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(201), description: '' },
-    { type: 'addCard', columnId: 'a1', title: '   ', description: '' },
-    { type: 'addCard', columnId: 'a1', title: 't', description: 'd'.repeat(20_001) },
+    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(201), description: '', labels: [], due: null },
+    { type: 'addCard', columnId: 'a1', title: '   ', description: '', labels: [], due: null },
+    { type: 'addCard', columnId: 'a1', title: 't', description: 'd'.repeat(20_001), labels: [], due: null },
     { type: 'addCard', columnId: 'a1', title: 't' },
     { type: 'editCard', cardId: 'a1', title: 't', description: '', branch: 'kl/x' },
     { type: 'addColumn', name: 'n'.repeat(51), action: 'none' },
@@ -452,6 +454,15 @@ test('messages from the webview are validated', () => {
     { type: 'openFile', path: 'a'.repeat(4097) },
     { type: 'section' },
     { type: 'importBoard', path: '/etc/passwd' },
+    { type: 'addLabel', name: '  ', color: 'red' },
+    { type: 'addLabel', name: 'n'.repeat(21), color: 'red' },
+    { type: 'addLabel', name: 'a\nb', color: 'red' },
+    { type: 'addLabel', name: 'Bug', color: '#ff0000' },
+    { type: 'deleteLabel', labelId: '../x' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: '2026-02-30' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: '' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: Array(6).fill('a1'), due: null },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: 'a1', due: null },
     { type: 'deleteAll', confirmed: true },
     { type: 'section', section: 'Overview' },
     { type: 'section', section: 1 },
@@ -463,7 +474,7 @@ test('messages from the webview are validated', () => {
 
 test('cards: at most 500', async () => {
   const board = await load(null);
-  for (let i = 0; i < 501; i++) await board.handle({ type: 'addCard', columnId: colId(board, 'Backlog'), title: `t${i}`, description: '' });
+  for (let i = 0; i < 501; i++) await board.handle({ type: 'addCard', columnId: colId(board, 'Backlog'), title: `t${i}`, description: '', labels: [], due: null });
   assert.equal(board.data.cards.length, 500);
   assert.match(board.notice?.text ?? '', /at most 500 cards/);
 });
@@ -473,8 +484,8 @@ test('activity: every card, column and branch event is recorded with names only'
   const store = memStore();
   const board = await Board.load({ gitPath: 'git', dir, store, trusted: () => true, confirm: async () => true });
   const card = await addCard(board, 'Fix login');
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description' });
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '' });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description', labels: [], due: null });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '', labels: [], due: null });
   await move(board, card, 'Backlog');
   await move(board, card, 'In Progress');
   await move(board, card, 'Review');

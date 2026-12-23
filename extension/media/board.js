@@ -26,6 +26,12 @@
   const reviewFiles = document.getElementById('review-files');
   const reviewForm = document.getElementById('review-form');
   const reviewMessage = document.getElementById('review-message');
+  const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'];
+  const labelsBody = document.getElementById('labels-body');
+  const filters = { text: document.getElementById('filter-text'), label: document.getElementById('filter-label'), due: document.getElementById('filter-due'), branch: document.getElementById('filter-branch') };
+  const filterCount = document.getElementById('filter-count');
+  let last = null; // The latest state, so a filter change can redraw without asking the host.
+  let picker = null; // The label picker of the open card dialog.
   const ticks = new Map(); // Path -> ticked, only for boxes the user changed.
   let reviewCard = null; // Card id the ticks and the typed message belong to.
   let reviewShown = ''; // The file list on screen, so an unrelated refresh does not rebuild it.
@@ -61,20 +67,23 @@
     vscode.postMessage(msg);
   }
 
-  /** fields: [{key, label, kind: 'input'|'area'|'select', max, value}]; actions: [[label, fn(values) -> false keeps it open]]. */
-  function openDialog(heading, fields, actions) {
+  /** fields: [{key, label, kind: 'input'|'area'|'select'|'date', max, value}]; actions: [[label, fn(values) -> false keeps it open]]. */
+  function openDialog(heading, fields, actions, extra) {
+    picker = null;
     dialog.replaceChildren(el('h3', '', heading));
     const inputs = {};
     for (const f of fields) {
       const label = el('label', '', f.label);
       const input = el(f.kind === 'area' ? 'textarea' : f.kind === 'select' ? 'select' : 'input');
       if (f.kind === 'select') for (const [v, t] of ACTIONS) input.append(Object.assign(el('option', '', t), { value: v }));
+      else if (f.kind === 'date') input.type = 'date';
       else input.maxLength = f.max;
       input.value = f.value;
       label.append(input);
       dialog.append(label);
       inputs[f.key] = input;
     }
+    if (extra) dialog.append(extra);
     const row = el('div', 'buttons');
     for (const [text, fn] of actions) {
       row.append(
@@ -95,21 +104,132 @@
     return v.trim() !== '';
   }
 
+  function chip(label) {
+    return el('span', 'chip ' + label.color, label.name);
+  }
+
+  /** Ticks for the board's labels, and a small form that makes a new one. */
+  function labelPicker(chosen) {
+    const box = el('fieldset', 'labels');
+    const list = el('div', 'label-list');
+    const name = el('input');
+    name.maxLength = 20;
+    name.setAttribute('aria-label', 'New label name');
+    name.placeholder = 'New label';
+    const colorSelect = el('select');
+    colorSelect.setAttribute('aria-label', 'New label colour');
+    for (const c of COLORS) colorSelect.append(Object.assign(el('option', '', c), { value: c }));
+    const error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    const selected = new Set(chosen);
+    const limit = () => {
+      for (const b of list.querySelectorAll('input')) b.disabled = !b.checked && selected.size >= 5;
+    };
+    const p = {
+      pending: null,
+      value: () => Array.from(selected),
+      update(labels) {
+        list.replaceChildren(
+          ...labels.map((l) => {
+            const row = el('label');
+            const tick = el('input');
+            tick.type = 'checkbox';
+            tick.value = l.id;
+            tick.checked = selected.has(l.id);
+            tick.addEventListener('change', () => {
+              if (tick.checked) selected.add(l.id);
+              else selected.delete(l.id);
+              limit();
+            });
+            row.append(tick, chip(l));
+            return row;
+          }),
+        );
+        limit();
+      },
+      /** After the host answered an Add: tick the new label, or say why there is none. */
+      answer(state) {
+        const made = state.labels.find((l) => l.name.toLowerCase() === p.pending.toLowerCase() && !p.before.has(l.id));
+        p.pending = null;
+        if (made) {
+          if (selected.size < 5) selected.add(made.id);
+          name.value = '';
+        }
+        error.textContent = !made && state.notice ? state.notice.text : '';
+      },
+    };
+    const add = button('Add label', () => {
+      if (!filled(name.value)) return name.focus();
+      const before = new Set((last ? last.labels : []).map((l) => l.id));
+      if (send({ type: 'addLabel', name: name.value, color: colorSelect.value }) === false) return;
+      p.pending = name.value.trim();
+      p.before = before;
+    });
+    const form = el('div', 'new-label');
+    form.append(name, colorSelect, add);
+    box.append(el('legend', '', 'Labels (at most 5)'), list, form, error);
+    p.node = box;
+    p.update(last ? last.labels : []);
+    return p;
+  }
+
   function cardDialog(card, columnId) {
     const fields = [
       { key: 'title', label: 'Title', kind: 'input', max: 200, value: card ? card.title : '' },
       { key: 'description', label: 'Description (optional)', kind: 'area', max: 20000, value: card ? card.description : '' },
+      { key: 'due', label: 'Due date (optional)', kind: 'date', value: card && card.due ? card.due : '' },
     ];
+    const p = labelPicker(card ? card.labels : []);
+    const values = (v) => ({ title: v.title, description: v.description, labels: p.value(), due: v.due || null });
     if (!card) {
-      openDialog('New card', fields, [
-        ['Add', (v) => filled(v.title) && send({ type: 'addCard', columnId, title: v.title, description: v.description })],
-      ]);
+      openDialog('New card', fields, [['Add', (v) => filled(v.title) && send({ type: 'addCard', columnId, ...values(v) })]], p.node);
+    } else {
+      openDialog(
+        'Card',
+        fields,
+        [
+          ['Save', (v) => filled(v.title) && send({ type: 'editCard', cardId: card.id, ...values(v) })],
+          ['Delete…', () => send({ type: 'deleteCard', cardId: card.id })],
+        ],
+        p.node,
+      );
+    }
+    picker = p;
+  }
+
+  /** The Settings page's label list. */
+  function renderLabels(labels) {
+    if (labels.length === 0) {
+      labelsBody.replaceChildren(el('p', 'muted', 'No labels yet. Make one in a card.'));
       return;
     }
-    openDialog('Card', fields, [
-      ['Save', (v) => filled(v.title) && send({ type: 'editCard', cardId: card.id, title: v.title, description: v.description })],
-      ['Delete…', () => send({ type: 'deleteCard', cardId: card.id })],
-    ]);
+    const list = el('ul', 'label-rows');
+    for (const l of labels) {
+      const li = el('li');
+      const del = button('Delete', () => send({ type: 'deleteLabel', labelId: l.id }));
+      del.setAttribute('aria-label', 'Delete label ' + l.name);
+      li.append(chip(l), del);
+      list.append(li);
+    }
+    labelsBody.replaceChildren(list);
+  }
+
+  function renderLabelFilter(labels) {
+    const chosen = filters.label.value;
+    filters.label.replaceChildren(
+      Object.assign(el('option', '', 'Any label'), { value: '' }),
+      ...labels.map((l) => Object.assign(el('option', '', l.name), { value: l.id })),
+    );
+    filters.label.value = labels.some((l) => l.id === chosen) ? chosen : '';
+  }
+
+  function matches(card) {
+    const text = filters.text.value.trim().toLowerCase();
+    if (text && ![card.title, card.description, card.branch || ''].some((v) => v.toLowerCase().includes(text))) return false;
+    if (filters.label.value && !card.labels.includes(filters.label.value)) return false;
+    if (filters.due.value === 'overdue' && !card.overdue) return false;
+    if (filters.due.value === 'week' && !card.thisWeek) return false;
+    return !filters.branch.value || card.branchState === filters.branch.value;
   }
 
   function columnDialog(col) {
@@ -349,13 +469,25 @@
     renderActivity(state.activity);
     renderMerge(state.merge);
     renderReview(state);
-    openMenu = null; // The board is rebuilt below, menu and all.
+    last = state;
+    if (picker) {
+      if (picker.pending !== null && !state.busy) picker.answer(state);
+      picker.update(state.labels);
+    }
+    renderLabels(state.labels);
+    renderLabelFilter(state.labels);
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
     noticeEl.hidden = !state.notice;
     if (state.notice) {
       noticeEl.textContent = state.notice.text;
       noticeEl.className = state.notice.kind;
     }
+    renderBoard(state);
+  }
+
+  function renderBoard(state) {
+    openMenu = null; // The board is rebuilt below, menu and all.
+    filterCount.textContent = 'Showing ' + state.cards.filter(matches).length + ' of ' + state.cards.length;
     board.replaceChildren();
     state.columns.forEach((colData, i) => {
       const id = colData.id;
@@ -365,12 +497,19 @@
       tools.append(columnMenu(colData, i, state.columns.length, tools));
       head.append(el('h2', '', colData.name), tools);
       col.append(head, el('p', 'action', colData.actionText));
-      for (const card of state.cards.filter((c) => c.columnId === id)) {
+      for (const card of state.cards.filter((c) => c.columnId === id && matches(c))) {
         const active = card.branch !== null && card.branch === state.currentBranch;
         const c = el('article', active ? 'card active' : 'card');
         c.draggable = true;
         c.tabIndex = 0;
         c.append(el('div', 'title', card.title), el('code', 'branch', card.branch || 'No branch yet'));
+        const chosen = state.labels.filter((l) => card.labels.includes(l.id));
+        if (chosen.length) {
+          const chips = el('div', 'chips');
+          chips.append(...chosen.map(chip));
+          c.append(chips);
+        }
+        if (card.due) c.append(el('div', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
         if (active) c.append(el('div', 'here', 'Current branch'));
         c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', card.id));
         c.addEventListener('click', () => cardDialog(card));
@@ -409,6 +548,15 @@
   });
   document.getElementById('merge-finish').addEventListener('click', () => send({ type: 'finishMerge' }));
   document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
+  for (const f of Object.values(filters)) {
+    f.addEventListener('input', () => {
+      if (last) renderBoard(last);
+    });
+  }
+  document.getElementById('filter-clear').addEventListener('click', () => {
+    for (const f of Object.values(filters)) f.value = '';
+    if (last) renderBoard(last);
+  });
   for (const [id, type] of [['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
     document.getElementById(id).addEventListener('click', () => send({ type }));
   }
@@ -420,6 +568,7 @@
   });
   document.addEventListener('click', () => closeMenu(false));
   dialog.addEventListener('close', () => {
+    picker = null;
     if (!waiting) refocus = null; // Cancelled: no render follows. Save sets waiting first.
   });
 

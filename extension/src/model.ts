@@ -85,6 +85,20 @@ export function isDate(v: unknown): v is string {
   return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === v; // 2026-02-30 may roll over to March.
 }
 
+/** The local calendar date of a time, YYYY-MM-DD. */
+export function localDay(ms: number): string {
+  const at = new Date(ms);
+  return [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
+/** Whether a due date is past, or falls in the seven days starting today. A card in the last column is never overdue. */
+export function dueState(due: string | null, today: string, done: boolean): { overdue: boolean; thisWeek: boolean } {
+  if (!due) return { overdue: false, thisWeek: false };
+  const last = new Date(`${today}T00:00:00Z`);
+  last.setUTCDate(last.getUTCDate() + 6);
+  return { overdue: !done && due < today, thisWeek: due >= today && due <= last.toISOString().slice(0, 10) };
+}
+
 function hasKeys(o: Record<string, unknown>, keys: string): boolean {
   return Object.keys(o).sort().join(',') === keys;
 }

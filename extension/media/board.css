@@ -35,6 +35,28 @@ button:disabled { cursor: default; opacity: 0.5; }
 .menu { position: absolute; right: 0; top: 100%; z-index: 1; display: flex; flex-direction: column; min-width: 120px; padding: 2px; background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent)); border-radius: 3px; }
 .menu button { background: transparent; color: inherit; text-align: left; border-radius: 0; }
 .menu button:hover, .menu button:focus { background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
+#filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
+#filters input, #filters select, .new-label input, .new-label select { padding: 2px 6px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chip { font-size: 0.8em; padding: 0 6px; border: 1px solid; border-left-width: 6px; border-radius: 3px; overflow-wrap: anywhere; }
+.chip.red { border-color: #d64545; }
+.chip.orange { border-color: #d9822b; }
+.chip.yellow { border-color: #c9a400; }
+.chip.green { border-color: #3a9d4a; }
+.chip.teal { border-color: #1f9e9a; }
+.chip.blue { border-color: #3b7ddd; }
+.chip.purple { border-color: #8e5bd0; }
+.chip.grey { border-color: #8a8a8a; }
+.due { font-size: 0.8em; margin-top: 4px; }
+.due.overdue { color: var(--vscode-errorForeground); font-weight: 600; }
+.labels { margin: 0 0 8px; }
+dialog .label-list label { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+dialog .label-list input, dialog .new-label input, dialog .new-label select { width: auto; display: inline-block; }
+.new-label { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.error { color: var(--vscode-errorForeground); margin: 4px 0 0; }
+.error:empty { display: none; }
+.label-rows { list-style: none; margin: 0; padding: 0; }
+.label-rows li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 2px 0; }
 #settings { max-width: 640px; }
 #settings section { padding: 8px 0 12px; border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
 #settings h2 { font-size: 1em; margin: 0; }

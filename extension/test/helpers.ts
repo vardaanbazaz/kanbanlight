@@ -83,7 +83,7 @@ export function colId(b: Board, name: string): string {
 }
 
 export async function addCard(b: Board, title: string, column = 'To Do'): Promise<Card> {
-  await b.handle({ type: 'addCard', columnId: colId(b, column), title, description: '' });
+  await b.handle({ type: 'addCard', columnId: colId(b, column), title, description: '', labels: [], due: null });
   const card = b.data.cards.at(-1);
   assert.ok(card && card.title === title.trim());
   return card;

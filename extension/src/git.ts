@@ -316,11 +316,20 @@ export interface CardBranch {
   at: number;
 }
 
+async function cardRefs(runner: GitRunner, dir: string): Promise<string[]> {
+  const refs = (await git(runner, dir, ['show-ref', '--heads'])).stdout.split('\n').map((l) => l.slice(l.indexOf(' ') + 1));
+  return refs.filter(isCardRef);
+}
+
+/** The names of every local kl/ card branch. */
+export async function cardBranchNames(runner: GitRunner, dir: string): Promise<Set<string>> {
+  return new Set((await cardRefs(runner, dir)).map((r) => r.slice(11)));
+}
+
 /** Every local kl/ card branch with its last commit. */
 export async function cardBranches(runner: GitRunner, dir: string): Promise<CardBranch[]> {
-  const refs = (await git(runner, dir, ['show-ref', '--heads'])).stdout.split('\n').map((l) => l.slice(l.indexOf(' ') + 1));
   const out: CardBranch[] = [];
-  for (const ref of refs.filter(isCardRef)) {
+  for (const ref of await cardRefs(runner, dir)) {
     const [time, subject = ''] = (await git(runner, dir, ['log', ...LAST_COMMIT, ref])).stdout.trim().split('\0');
     out.push({ name: ref.slice(11), subject, at: Number(time) * 1000 });
   }

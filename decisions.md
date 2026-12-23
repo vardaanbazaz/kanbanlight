@@ -4,6 +4,16 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-23: Labels and due dates on cards; the page filters, the host works out each card's state
+- **Decision:** labels are made in the card dialog, named uniquely ignoring case, and coloured by one of eight names. Cards carry label ids and an optional due date. On every refresh the host marks each card overdue, due this week and its branch state; the page only filters. Filters are not stored.
+- Merged means the branch exists, has nothing the default branch lacks, and the card is in a column that merges. When Git cannot be asked, a card with a branch is "unknown" and matches only "Any branch state".
+- A card in the last column is never overdue, but still counts as due this week.
+- The page's jsdom test sits in the root `test/` folder, because jsdom is a dependency of the root package and the extension adds none. The root `npm test` runs it.
+- **Why:** colour names keep hex values and styles out of stored and imported data. Working out dates and branch state in the host uses one injected clock and the Git allowlist, so tests are deterministic.
+- **Alternatives considered:** adding jsdom to the extension, which is a new dependency.
+- **Tradeoff accepted:** the extension's own `npm test` does not run the page test.
+- **Source:** made-now.
+
 ### 2026-12-22: Board schema 2 holds every Phase 2 field, and boards can be exported, imported and deleted
 - **Decision:** the board schema goes from 1 to 2 once, with every Phase 2 field added now and empty by default: labels on the board, and labels, due date, pull request link and sample flag on each card. `migrate` in `extension/src/model.ts` upgrades a version 1 board on load and on import. A board from a newer schema is refused.
 - Card descriptions already existed with a limit of 20,000 characters, so that limit stays.

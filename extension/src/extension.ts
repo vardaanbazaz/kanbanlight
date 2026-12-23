@@ -154,6 +154,23 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </main>
 <main id="board-view" hidden>
 <header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<div id="filters" role="search">
+<input id="filter-text" type="search" maxlength="200" placeholder="Search cards" aria-label="Search cards">
+<select id="filter-label" aria-label="Filter by label"><option value="">Any label</option></select>
+<select id="filter-due" aria-label="Filter by due date">
+<option value="">Any due date</option>
+<option value="overdue">Overdue</option>
+<option value="week">This week</option>
+</select>
+<select id="filter-branch" aria-label="Filter by branch state">
+<option value="">Any branch state</option>
+<option value="none">No branch</option>
+<option value="progress">In progress</option>
+<option value="merged">Merged</option>
+</select>
+<button id="filter-clear" type="button">Clear</button>
+<span id="filter-count" role="status"></span>
+</div>
 <section id="review" aria-labelledby="review-title" hidden>
 <h2 id="review-title"></h2>
 <p id="review-info"></p>
@@ -176,6 +193,10 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </main>
 <main id="settings" hidden>
 <h1>Settings</h1>
+<section>
+<h2>Labels</h2>
+<div id="labels-body"></div>
+</section>
 <section>
 <h2>Export board</h2>
 <p>Saves the columns, cards and labels to a JSON file. The activity log is not included.</p>

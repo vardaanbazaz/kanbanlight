@@ -13,6 +13,7 @@ import {
   aheadBehind,
   branchExists,
   branchNameFor,
+  cardBranchNames,
   cardBranches,
   changedFiles,
   commitPaths,
@@ -37,6 +38,9 @@ import {
   GIT_ACTIONS,
   GitAction,
   ID,
+  LABEL_COLORS,
+  Label,
+  LabelColor,
   LIMITS,
   MAX_FILES,
   MAX_IMPORT_BYTES,
@@ -46,8 +50,11 @@ import {
   RepoState,
   actionLine,
   defaultBoard,
+  dueState,
   exportText,
+  isDate,
   isName,
+  localDay,
   migrate,
   newCardFields,
   newId,
@@ -65,7 +72,8 @@ export interface Notice {
 export interface BoardView {
   type: 'state';
   columns: Array<Column & { actionText: string }>;
-  cards: Card[];
+  cards: CardView[];
+  labels: Label[];
   currentBranch: string | null;
   /** Why currentBranch is null ('No folder open', 'Folder not trusted', 'Not a Git repository'); null when it is not. */
   noBranch: string | null;
@@ -81,6 +89,10 @@ export interface BoardView {
   /** Read only while the Branches page is the one shown; null otherwise, or when there is no repository. */
   branches: { base: string | null; rows: BranchRow[] } | null;
 }
+
+/** `unknown` is a card with a branch while Git cannot be asked. */
+export type BranchState = 'none' | 'progress' | 'merged' | 'unknown';
+export type CardView = Card & { overdue: boolean; thisWeek: boolean; branchState: BranchState };
 
 export interface BranchRow {
   name: string;
@@ -144,8 +156,10 @@ const BLOCKED: Record<Reason, string> = {
 export type InboundMessage =
   | { type: 'ready' }
   | { type: 'move'; cardId: string; columnId: string }
-  | { type: 'addCard'; columnId: string; title: string; description: string }
-  | { type: 'editCard'; cardId: string; title: string; description: string }
+  | { type: 'addCard'; columnId: string; title: string; description: string; labels: string[]; due: string | null }
+  | { type: 'editCard'; cardId: string; title: string; description: string; labels: string[]; due: string | null }
+  | { type: 'addLabel'; name: string; color: LabelColor }
+  | { type: 'deleteLabel'; labelId: string }
   | { type: 'deleteCard'; cardId: string }
   | { type: 'addColumn'; name: string; action: GitAction }
   | { type: 'editColumn'; columnId: string; name: string; action: GitAction }
@@ -169,6 +183,11 @@ const description: Check = (v) => typeof v === 'string' && v.length <= LIMITS.de
 const name: Check = (v) => isName(v, LIMITS.columnName);
 const action: Check = (v) => (GIT_ACTIONS as readonly unknown[]).includes(v);
 
+const labelIds: Check = (v) => Array.isArray(v) && v.length <= LIMITS.cardLabels && v.every(id);
+const due: Check = (v) => v === null || isDate(v);
+const labelName: Check = (v) => isName(v, LIMITS.labelName) && !/\p{Cc}/u.test(v);
+const color: Check = (v) => (LABEL_COLORS as readonly unknown[]).includes(v);
+
 /** Only the shape: Board accepts a path only when a fresh `git status` lists it. */
 const filePath: Check = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !v.includes('\0');
 const filePaths: Check = (v) => Array.isArray(v) && v.length <= MAX_FILES && v.every(filePath);
@@ -180,8 +199,10 @@ const cardBranch: Check = (v) => typeof v === 'string' && v.length <= 250 && CAR
 const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   ready: {},
   move: { cardId: id, columnId: id },
-  addCard: { columnId: id, title, description },
-  editCard: { cardId: id, title, description },
+  addCard: { columnId: id, title, description, labels: labelIds, due },
+  editCard: { cardId: id, title, description, labels: labelIds, due },
+  addLabel: { name: labelName, color },
+  deleteLabel: { labelId: id },
   deleteCard: { cardId: id },
   addColumn: { name, action },
   editColumn: { columnId: id, name, action },
@@ -350,6 +371,9 @@ export class Board {
     const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
     const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
+    const states = await this.branchStates(dir && repo === 'repo' ? dir : null, base);
+    const today = localDay(now);
+    const last = this.data.columns.at(-1)?.id;
     const stored = this.deps.store.get(SECTION_KEY);
     const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
     const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
@@ -357,7 +381,8 @@ export class Board {
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
-      cards: this.data.cards.map((c) => ({ ...c })),
+      cards: this.data.cards.map((c) => ({ ...c, labels: [...c.labels], branchState: states.get(c.id) ?? 'none', ...dueState(c.due, today, c.columnId === last) })),
+      labels: this.data.labels.map((l) => ({ ...l })),
       currentBranch: branch,
       noBranch: repo === 'repo' ? null : NO_BRANCH[repo],
       merge,
@@ -373,6 +398,24 @@ export class Board {
         recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
       },
     };
+  }
+
+  /**
+   * Each card's branch state. Merged needs all of: the branch exists, the card is in a column that merges,
+   * and the branch has nothing the default branch lacks. `dir` is null when Git cannot be asked.
+   */
+  private async branchStates(dir: string | null, base: string | null): Promise<Map<string, BranchState>> {
+    const states = new Map<string, BranchState>();
+    const existing = dir ? await cardBranchNames(this.git, dir) : null;
+    for (const c of this.data.cards) {
+      if (!c.branch || (existing && !existing.has(c.branch))) continue;
+      let state: BranchState = existing ? 'progress' : 'unknown';
+      if (dir && base && this.data.columns.find((x) => x.id === c.columnId)?.action === 'merge') {
+        if ((await aheadBehind(this.git, dir, base, c.branch))?.ahead === 0) state = 'merged';
+      }
+      states.set(c.id, state);
+    }
+    return states;
   }
 
   private async branchRows(dir: string, current: string | null, base: string | null, now: number): Promise<BranchRow[]> {
@@ -433,7 +476,7 @@ export class Board {
       case 'addCard':
         if (!col) return false;
         if (d.cards.length >= LIMITS.cards) return this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
-        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null, ...newCardFields() });
+        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null, ...newCardFields(), labels: this.knownLabels(m.labels), due: m.due });
         this.log('cardCreated', { card: m.title.trim(), column: col.name });
         return true;
       case 'editCard':
@@ -441,7 +484,25 @@ export class Board {
         if (card.title !== m.title.trim()) this.log('cardRenamed', { from: card.title, to: m.title.trim() });
         card.title = m.title.trim(); // The branch, once assigned, stays.
         card.description = m.description;
+        card.labels = this.knownLabels(m.labels);
+        card.due = m.due;
         return true;
+      case 'addLabel': {
+        const name = m.name.trim();
+        if (d.labels.length >= LIMITS.labels) return this.fail(`A board holds at most ${LIMITS.labels} labels. Nothing was changed.`);
+        if (d.labels.some((l) => l.name.trim().toLowerCase() === name.toLowerCase())) return this.fail(`A label named "${name}" already exists. Nothing was changed.`);
+        d.labels.push({ id: this.freshId(), name, color: m.color });
+        return true;
+      }
+      case 'deleteLabel': {
+        const label = d.labels.find((l) => l.id === m.labelId);
+        if (!label) return false;
+        const used = d.cards.filter((c) => c.labels.includes(label.id)).length;
+        if (!(await this.confirm(`Delete the label "${label.name}"? It is removed from ${count(used, 'card')}. The cards are kept.`, 'Delete label'))) return false;
+        d.labels.splice(d.labels.indexOf(label), 1);
+        for (const c of d.cards) c.labels = c.labels.filter((l) => l !== label.id);
+        return true;
+      }
       case 'deleteCard': {
         if (!card) return false;
         const kept = card.branch ? `Its Git branch ${card.branch} is kept; only the card is deleted.` : 'It has no Git branch.';
@@ -499,8 +560,7 @@ export class Board {
   }
 
   private async exportBoard(): Promise<false> {
-    const at = new Date(this.now());
-    const day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    const day = localDay(this.now());
     const text = exportText(this.data);
     try {
       if (!(await this.deps.saveFile?.(`kanbanlight-board-${day}.json`, text))) return false;
@@ -568,8 +628,12 @@ export class Board {
     return (this.deps.confirm ?? (async () => false))(text, button);
   }
 
+  private knownLabels(ids: readonly string[]): string[] {
+    return [...new Set(ids)].filter((id) => this.data.labels.some((l) => l.id === id));
+  }
+
   private freshId(): string {
-    const taken = new Set([...this.data.columns, ...this.data.cards].map((x) => x.id));
+    const taken = new Set([...this.data.columns, ...this.data.cards, ...this.data.labels].map((x) => x.id));
     let id = newId();
     while (taken.has(id)) id = newId();
     return id;

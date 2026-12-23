@@ -59,7 +59,7 @@ test('migrate: a version 1 board keeps every column and card and gains empty new
   assert.equal(board.notice, null);
   assert.deepEqual(board.data.cards.map((c) => [c.id, c.title, c.description, c.columnId, c.branch]), V1.cards.map((c) => [c.id, c.title, c.description, c.columnId, c.branch]));
   assert.deepEqual(board.activity, activity); // The Phase 1 log is still there after the board's schema changed.
-  await board.handle({ type: 'editCard', cardId: 'a2', title: 'Write docs', description: 'x' });
+  await board.handle({ type: 'editCard', cardId: 'a2', title: 'Write docs', description: 'x', labels: [], due: null });
   assert.equal((store.get(STORE_KEY) as BoardData).version, 2);
   assert.deepEqual((await load(null, { store })).data, board.data);
 });
@@ -124,7 +124,7 @@ test('export: a cancelled dialog says nothing, a failed write says so, and a fil
   await failing.handle({ type: 'exportBoard' });
   assert.equal(failing.notice?.kind, 'error');
   const big = await load(null, { saveFile: async () => true });
-  for (let i = 0; i < 53; i++) await big.handle({ type: 'addCard', columnId: colId(big, 'To Do'), title: 't', description: 'd'.repeat(20_000) });
+  for (let i = 0; i < 53; i++) await big.handle({ type: 'addCard', columnId: colId(big, 'To Do'), title: 't', description: 'd'.repeat(20_000), labels: [], due: null });
   await big.handle({ type: 'exportBoard' });
   assert.match(big.notice?.text ?? '', /larger than 1 MB/);
 });

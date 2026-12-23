@@ -44,6 +44,7 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     openDocs,
     confirm,
     openFile: (fsPath, how) => openFile(api, fsPath, how),
+    openUrl: async (url) => void (await vscode.env.openExternal(vscode.Uri.parse(url, true))),
     saveFile,
     pickFile,
   });
@@ -180,6 +181,12 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <input id="review-message" type="text" maxlength="200" autocomplete="off">
 <button type="submit">Commit</button>
 </form>
+<div id="review-github">
+<button id="review-push" type="button" aria-describedby="review-push-why">Push branch</button>
+<span id="review-push-why"></span>
+<button id="review-pr" type="button" aria-describedby="review-pr-why">Open PR…</button>
+<span id="review-pr-why"></span>
+</div>
 </section>
 <div id="board"></div>
 </main>

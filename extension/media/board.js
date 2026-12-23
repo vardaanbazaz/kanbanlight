@@ -26,6 +26,10 @@
   const reviewFiles = document.getElementById('review-files');
   const reviewForm = document.getElementById('review-form');
   const reviewMessage = document.getElementById('review-message');
+  const pushButton = document.getElementById('review-push');
+  const pushWhy = document.getElementById('review-push-why');
+  const prButton = document.getElementById('review-pr');
+  const prWhy = document.getElementById('review-pr-why');
   const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'];
   const labelsBody = document.getElementById('labels-body');
   const filters = { text: document.getElementById('filter-text'), label: document.getElementById('filter-label'), due: document.getElementById('filter-due'), branch: document.getElementById('filter-branch') };
@@ -102,6 +106,11 @@
   /** Keeps the dialog open on a blank required field. */
   function filled(v) {
     return v.trim() !== '';
+  }
+
+  /** "PR #12" for a pull request link. */
+  function prName(url) {
+    return 'PR #' + url.slice(url.lastIndexOf('/') + 1);
   }
 
   function chip(label) {
@@ -439,6 +448,12 @@
     const more = r.total > r.files.length ? ' Showing the first ' + r.files.length + ' of ' + r.total + '.' : '';
     reviewInfo.textContent = none ? 'No changes to commit.' + ahead : 'Tick the files to commit to ' + r.branch + '.' + more;
     reviewForm.hidden = none;
+    pushButton.disabled = r.github.push !== null;
+    pushWhy.textContent = r.github.push || '';
+    prButton.disabled = r.github.pr !== null;
+    prButton.textContent = r.github.link ? prName(r.github.link) : 'Open PR…';
+    prButton.dataset.linked = r.github.link ? 'yes' : '';
+    prWhy.textContent = r.github.pr || '';
     const shown = JSON.stringify(r.files);
     if (shown === reviewShown) return;
     reviewShown = shown;
@@ -510,11 +525,16 @@
           c.append(chips);
         }
         if (card.due) c.append(el('div', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
+        if (card.pr) {
+          const pr = button(prName(card.pr), () => send({ type: 'openPr', cardId: card.id }), card.pr);
+          pr.classList.add('pr');
+          c.append(pr);
+        }
         if (active) c.append(el('div', 'here', 'Current branch'));
         c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', card.id));
         c.addEventListener('click', () => cardDialog(card));
         c.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') cardDialog(card);
+          if (e.key === 'Enter' && e.target === c) cardDialog(card); // Not for a button inside the card.
         });
         col.append(c);
       }
@@ -546,6 +566,8 @@
     e.preventDefault();
     railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
   });
+  pushButton.addEventListener('click', () => send({ type: 'push', cardId: reviewCard }));
+  prButton.addEventListener('click', () => send({ type: prButton.dataset.linked ? 'openPr' : 'createPr', cardId: reviewCard }));
   document.getElementById('merge-finish').addEventListener('click', () => send({ type: 'finishMerge' }));
   document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
   for (const f of Object.values(filters)) {

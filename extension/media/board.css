@@ -78,6 +78,9 @@ h1 { font-size: 1.3em; margin: 0 0 8px; }
 #review li label { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
 #review form { display: flex; align-items: center; gap: 8px; }
 #review form[hidden] { display: none; }
+#review-github { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; }
+#review-github span { font-size: 0.9em; opacity: 0.8; margin-right: 8px; }
+.card .pr { display: block; margin-top: 4px; font-size: 0.85em; }
 #review-message { flex: 1; min-width: 0; padding: 3px 6px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
 #board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); gap: 10px; overflow-x: auto; }
 .column { background: var(--vscode-sideBar-background); border-radius: 6px; padding: 8px; min-height: 240px; }

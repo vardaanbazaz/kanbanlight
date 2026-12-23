@@ -109,3 +109,36 @@ test('the card dialog sends labels and due date, and ticks a label it has just m
   [...document.querySelectorAll('dialog button')].find((b) => b.textContent === 'Save')!.dispatchEvent(new Event('click'));
   expect(sent[sent.length - 1]).toEqual({ type: 'editCard', cardId: 'a1', title: 'Fix login', description: '', labels: ['l1', 'l2'], due: '2026-01-01' });
 });
+
+test('the GitHub buttons follow the host: a plain reason when off, a message when on, a button for the link', () => {
+  const url = 'https://github.com/o/r/pull/12';
+  const send = (github: object, pr: string | null = null) => {
+    const review = { cardId: 'a3', title: 'Tidy', branch: 'kl/tidy', files: [], total: 0, ahead: 1, base: 'main', github };
+    const cards = state.cards.map((c) => (c.id === 'a3' ? { ...c, pr } : c));
+    window.dispatchEvent(new MessageEvent('message', { data: { ...state, cards, review } }));
+  };
+  const press = (sel: string) => {
+    const before = sent.length;
+    $(sel).click();
+    return sent.slice(before);
+  };
+  send({ push: 'No commits ahead of main', pr: 'Push the branch first', link: null });
+  expect(document.querySelector('#review-push-why')!.textContent).toBe('No commits ahead of main');
+  expect(document.querySelector('#review-pr-why')!.textContent).toBe('Push the branch first');
+  expect([...press('#review-push'), ...press('#review-pr')]).toEqual([]);
+  const ready = { push: null, pr: null, link: null };
+  send(ready);
+  expect(press('#review-push')).toEqual([{ type: 'push', cardId: 'a3' }]);
+  send(ready);
+  expect(press('#review-pr')).toEqual([{ type: 'createPr', cardId: 'a3' }]);
+  send({ ...ready, link: url }, url);
+  expect($('#review-pr').textContent).toBe('PR #12');
+  expect(press('#review-pr')).toEqual([{ type: 'openPr', cardId: 'a3' }]);
+  send({ ...ready, link: url }, url);
+  const dialog = $<HTMLDialogElement>('dialog');
+  dialog.open = false;
+  $('.card .pr').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  expect(press('.card .pr')).toEqual([{ type: 'openPr', cardId: 'a3' }]);
+  expect(dialog.open).toBe(false); // The card itself did not open.
+  expect(document.querySelector('a')).toBeNull();
+});

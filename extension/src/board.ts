@@ -26,10 +26,15 @@ import {
   mergeBranch,
   mergeHead,
   nameFiles,
+  no,
   planMerge,
+  planPush,
+  pushBranch,
+  PushPlan,
   repoRoot,
   startBranch,
 } from './git';
+import { createPr, findPr, ghProblem, parseRemote } from './github';
 import {
   BoardData,
   CARD_BRANCH,
@@ -46,6 +51,7 @@ import {
   MAX_IMPORT_BYTES,
   MergeRecord,
   NO_BRANCH,
+  PR_URL,
   RECORD_VERSION,
   RepoState,
   actionLine,
@@ -116,6 +122,8 @@ export interface Review {
   /** With no changed files: how many commits the branch has that `base` lacks. Null if unknown. */
   ahead: number | null;
   base: string | null;
+  /** Why Push branch and Open PR are off, in plain words; null when the button works. `link` is the card's pull request. */
+  github: { push: string | null; pr: string | null; link: string | null };
 }
 
 export const SECTIONS = ['overview', 'board', 'branches', 'activity', 'settings'] as const;
@@ -151,6 +159,14 @@ const BLOCKED: Record<Reason, string> = {
   markers: 'conflict markers left',
   timeout: 'git took too long',
   'git-error': 'git error',
+  'no-remote': 'no GitHub remote named origin',
+  'remote-changed': 'remote changed',
+  'not-ahead': 'no commits to push',
+  'not-pushed': 'branch not pushed',
+  'gh-missing': 'gh not installed',
+  'gh-signed-out': 'gh not signed in',
+  'gh-error': 'gh error',
+  'pr-unknown': 'pull request not confirmed',
 };
 
 export type InboundMessage =
@@ -167,6 +183,9 @@ export type InboundMessage =
   | { type: 'deleteColumn'; columnId: string }
   | { type: 'commit'; cardId: string; paths: string[]; message: string }
   | { type: 'openFile'; path: string }
+  | { type: 'push'; cardId: string }
+  | { type: 'createPr'; cardId: string }
+  | { type: 'openPr'; cardId: string }
   | { type: 'switchBranch'; branch: string }
   | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
@@ -210,6 +229,9 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   deleteColumn: { columnId: id },
   commit: { cardId: id, paths: filePaths, message },
   openFile: { path: filePath },
+  push: { cardId: id },
+  createPr: { cardId: id },
+  openPr: { cardId: id },
   switchBranch: { branch: cardBranch },
   deleteBranch: { branch: cardBranch },
   finishMerge: {},
@@ -302,6 +324,10 @@ export interface BoardDeps {
    * was deleted, or a conflicted file to edit.
    */
   openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict') => Promise<void>;
+  /** Opens a pull request in the browser. Called only with a link that matches PR_URL. */
+  openUrl?: (url: string) => Promise<void>;
+  /** `owner/repo` of a remote URL, or null. `parseRemote` unless a test uses a local folder as the remote. */
+  parseRemote?: (url: string) => string | null;
   /** Asks where to save `text`, suggesting `name`, and writes it there. False when the user cancelled. */
   saveFile?: (name: string, text: string) => Promise<boolean>;
   /** Asks for a file to import. Null when the user cancelled. `read` runs only once `size` is known to be fine. */
@@ -309,6 +335,8 @@ export interface BoardDeps {
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
+
+const GH_CACHE_MS = 30_000;
 
 /** "1 card", "2 cards". */
 function count(n: number, noun: string): string {
@@ -324,6 +352,8 @@ export class Board {
   private logged = false;
   /** Whether Git was merging at the last refresh; null when Git has not been asked or may not run. */
   private merging: boolean | null = null;
+  /** The last answer about `gh`, or the question still running, so refreshes share one. */
+  private ghAsked: { at: number; problem: Promise<Refusal | null> } | null = null;
 
   private constructor(
     private readonly deps: BoardDeps,
@@ -542,6 +572,12 @@ export class Board {
         return !!card && this.commit(card, m.paths, m.message.trim());
       case 'openFile':
         return this.openFile(m.path);
+      case 'push':
+        return !!card && this.push(card);
+      case 'createPr':
+        return !!card && this.createPr(card);
+      case 'openPr':
+        return !!card && this.openPr(card);
       case 'switchBranch':
         return this.switchTo(m.branch);
       case 'deleteBranch':
@@ -776,17 +812,115 @@ export class Board {
     for (const f of (await changedFiles(this.git, dir)) ?? []) files.set(f.path, files.get(f.path) || f.index !== '?');
     const ahead = files.size === 0 && base ? ((await aheadBehind(this.git, dir, base, branch))?.ahead ?? null) : null;
     const shown = [...files].slice(0, MAX_FILES).map(([path, tracked]) => ({ path, tracked }));
-    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base };
+    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base, github: await this.github(dir, card, branch) };
+  }
+
+  private plan(dir: string, branch: string): Promise<PushPlan | Refusal> {
+    return planPush(this.git, dir, branch, this.deps.parseRemote ?? parseRemote);
+  }
+
+  /** What the Review panel's GitHub buttons can do. */
+  private async github(dir: string, card: Card, branch: string): Promise<Review['github']> {
+    const plan = await this.plan(dir, branch);
+    const pr = card.pr ? null : await this.prProblem(dir, plan);
+    return { push: plan.ok ? null : plan.message, pr: pr?.message ?? null, link: card.pr };
+  }
+
+  /** Why no pull request can be opened, or null. Asks `gh` last, since that can be slow, and at most every 30 seconds. */
+  private async prProblem(dir: string, plan: PushPlan | Refusal): Promise<Refusal | null> {
+    if (!plan.ok) return plan;
+    if (plan.unpushed !== 0) return no('not-pushed', 'Push the branch first');
+    const now = this.now();
+    if (!this.ghAsked || now - this.ghAsked.at >= GH_CACHE_MS) this.ghAsked = { at: now, problem: ghProblem(this.git, dir) };
+    return this.ghAsked.problem;
+  }
+
+  /** The checks Commit, Push and Open PR start with: a review column, and the card's own branch checked out. */
+  private async inReview(card: Card): Promise<{ root: string; branch: string } | null> {
+    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') {
+      this.fail('Move the card to a review column first. Nothing was changed.');
+      return null;
+    }
+    const root = await this.onOwnBranch(card);
+    return root && card.branch ? { root, branch: card.branch } : null;
+  }
+
+  /** Runs the checks again after a question: the repository, or where `origin` points, may have changed meanwhile. */
+  private async stillAt(card: Card, before: PushPlan): Promise<PushPlan | null> {
+    const at = await this.inReview(card);
+    if (!at) return null;
+    const plan = await this.plan(at.root, at.branch);
+    if (plan.ok && plan.url === before.url && plan.slug === before.slug) return plan;
+    this.refused(card.title, plan.ok ? no('remote-changed', 'The remote origin changed while the question was open. Nothing was changed.') : plan);
+    return null;
+  }
+
+  /** Pushes the card's branch to GitHub after the user confirms where it goes. */
+  private async push(card: Card): Promise<boolean> {
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const plan = await this.plan(at.root, at.branch);
+    if (!plan.ok) return this.refused(card.title, plan);
+    const question = `Push ${at.branch} to GitHub?\n\nRemote: ${plan.url}\nBranch: ${at.branch}\nBase: ${plan.base}\n\nForce push is never used.`;
+    if (!(await this.confirm(question, 'Push'))) return false;
+    if (!(await this.stillAt(card, plan))) return false;
+    const r = await pushBranch(this.git, at.root, at.branch);
+    if (!r.ok) return this.refused(card.title, r);
+    this.log('pushed', { branch: at.branch, card: card.title });
+    this.notice = { kind: 'ok', text: `Pushed ${at.branch} to ${plan.url}.` };
+    return false;
+  }
+
+  /** Links the pull request the branch already has, or creates one after the user confirms. */
+  private async createPr(card: Card): Promise<boolean> {
+    if (card.pr) return this.fail('This card already has a pull request. Nothing was changed.');
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const { root, branch } = at;
+    const plan = await this.plan(root, branch);
+    const problem = await this.prProblem(root, plan);
+    if (!plan.ok || problem) return this.refused(card.title, problem ?? (plan as Refusal));
+    const found = await findPr(this.git, root, plan.slug, branch);
+    if (!found.ok) return this.refused(card.title, found);
+    if (found.pr) {
+      card.pr = found.pr.url;
+      this.notice = { kind: 'ok', text: `${branch} already has a pull request (${found.pr.state}). It is now linked to the card.` };
+      return true;
+    }
+    const line = card.title.replace(/\s+/g, ' '); // A line break in the title must not add a line to the question.
+    const shown = line.length > 100 ? `${line.slice(0, 100)}…` : line;
+    const question = `Open a pull request on GitHub?\n\nRemote: ${plan.url}\nTitle: ${shown}\nFrom: ${branch}\nInto: ${plan.base}`;
+    if (!(await this.confirm(question, 'Open PR'))) return false;
+    const again = await this.stillAt(card, plan);
+    if (!again) return false;
+    const changed = await this.prProblem(root, again);
+    if (changed) return this.refused(card.title, changed);
+    const r = await createPr(this.git, root, { slug: again.slug, base: again.base, branch, title: card.title, body: card.description });
+    if (!r.ok) return this.refused(card.title, r);
+    card.pr = r.url;
+    this.log('prOpened', { branch, card: card.title });
+    this.notice = { kind: 'ok', text: `Opened a pull request for ${branch}.` };
+    return true;
+  }
+
+  /** Opens the card's pull request in the browser. Runs no Git. */
+  private async openPr(card: Card): Promise<boolean> {
+    if (!card.pr || !PR_URL.test(card.pr)) return this.fail('This card has no pull request.');
+    try {
+      await this.deps.openUrl?.(card.pr);
+    } catch {
+      this.fail('The pull request could not be opened.');
+    }
+    return false;
   }
 
   /** Commits the ticked files to the card's branch. The board itself does not change. */
   private async commit(card: Card, paths: string[], text: string): Promise<boolean> {
-    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return this.fail('Move the card to a review column first. Nothing was changed.');
-    const root = await this.onOwnBranch(card);
-    if (!root) return false;
-    const r = await commitPaths(this.git, root, paths, text);
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const r = await commitPaths(this.git, at.root, paths, text);
     if (!r.ok) return this.refused(card.title, r);
-    this.log('committed', { branch: card.branch ?? '', card: card.title });
+    this.log('committed', { branch: at.branch, card: card.title });
     const count = new Set(paths).size;
     this.notice = { kind: 'ok', text: `Committed ${count === 1 ? '1 file' : `${count} files`} to ${card.branch}.` };
     return false;

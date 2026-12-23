@@ -54,6 +54,8 @@ export interface BoardData {
 export const ID = /^[a-z0-9]{1,16}$/;
 /** Every card branch: kl/ plus lowercase words joined by single hyphens. */
 export const CARD_BRANCH = /^kl\/[a-z0-9]+(-[a-z0-9]+)*$/;
+/** Branches a card branch may start from and merge into, in order of preference. */
+export const BASE_BRANCHES = ['main', 'master'] as const;
 export const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/pull\/\d{1,10}$/;
 /** What a card has before the user adds anything to it. */
 export const newCardFields = (): Pick<Card, 'labels' | 'due' | 'pr' | 'sample'> => ({ labels: [], due: null, pr: null, sample: false });

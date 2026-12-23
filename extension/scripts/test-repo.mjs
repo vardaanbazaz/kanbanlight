@@ -1,5 +1,6 @@
 // Makes a throwaway repo to try the extension on. Git only ever runs inside repos this script made.
 //   npm run test-repo                    a new repo, with main holding a 5-line a.txt
+//   npm run test-repo -- --remote <o/r>  the same, with origin set to github.com/<o/r>; nothing is sent
 //   npm run test-repo -- diverge <repo>  commits a change to line 1 of a.txt on main, to force a conflict
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,12 +19,25 @@ const newDir = () => realpathSync(mkdtempSync(join(tmpdir(), PREFIX)));
 const extension = join(dirname(fileURLToPath(import.meta.url)), '..');
 const [mode, target] = process.argv.slice(2);
 
-if (mode === undefined) {
+const remote = mode === '--remote';
+if (remote) {
+  // Checked before anything is made. The real project must never be the target of a test.
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/.test(target ?? '') || /\/\.{1,2}$|\.git$/i.test(target)) fail('Give the remote as <owner>/<repo>.');
+  if (/kanbanlight/i.test(target)) fail('Refused: use a throwaway repository, not one named after KanbanLight.');
+}
+
+if (mode === undefined || remote) {
   const dir = newDir();
   git(dir, 'init', '-q', '-b', 'main');
   writeFileSync(join(dir, 'a.txt'), 'line 1\nline 2\nline 3\nline 4\nline 5\n');
   git(dir, 'add', 'a.txt');
   git(dir, 'commit', '-q', '-m', 'init');
+  if (remote) {
+    git(dir, 'remote', 'add', 'origin', `https://github.com/${target}.git`);
+    console.log(`Create this empty private repo first: gh repo create ${target} --private
+Then push main by hand, since a pull request needs it there: git -C "${dir}" push -u origin main
+`);
+  }
   console.log(`Repo: ${dir}
 
 code --extensionDevelopmentPath="${extension}" "${dir}"
@@ -52,5 +66,5 @@ code --extensionDevelopmentPath="${extension}" "${dir}"
   }
   console.log('main now changes line 1 of a.txt.');
 } else {
-  fail('Usage: npm run test-repo [-- diverge <repo>]');
+  fail('Usage: npm run test-repo [-- diverge <repo> | -- --remote <owner/repo>]');
 }

@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Board, OpenDoc, parseMessage } from './board';
@@ -43,6 +44,9 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     openDocs,
     confirm,
     openFile: (fsPath, how) => openFile(api, fsPath, how),
+    openUrl: async (url) => void (await vscode.env.openExternal(vscode.Uri.parse(url, true))),
+    saveFile,
+    pickFile,
   });
   // The command may have run again while the board loaded; TypeScript cannot see that across the await.
   const opened = panel as vscode.WebviewPanel | undefined;
@@ -78,6 +82,20 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
 /** A modal the user answers with `button` or Cancel (Esc). */
 async function confirm(text: string, button: string): Promise<boolean> {
   return (await vscode.window.showWarningMessage(text, { modal: true }, button)) === button;
+}
+
+/** Starts in the home folder, so an export does not land in the repository by default. */
+async function saveFile(name: string, text: string): Promise<boolean> {
+  const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(homedir(), name)), filters: { JSON: ['json'] } });
+  if (!uri) return false;
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
+  return true;
+}
+
+async function pickFile(): Promise<{ size: number; read: () => Promise<Uint8Array> } | null> {
+  const uri = (await vscode.window.showOpenDialog({ canSelectMany: false, filters: { JSON: ['json'] }, openLabel: 'Import' }))?.[0];
+  if (!uri) return null;
+  return { size: (await vscode.workspace.fs.stat(uri)).size, read: async () => vscode.workspace.fs.readFile(uri) };
 }
 
 /** Shows a changed file beside the board. Without the Git extension there is no HEAD copy, so the file just opens. */
@@ -122,6 +140,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <button type="button" data-section="board">Board</button>
 <button type="button" data-section="branches">Branches</button>
 <button type="button" data-section="activity">Activity</button>
+<button type="button" data-section="settings">Settings</button>
 </nav>
 <div id="content">
 <div id="merge" role="status" hidden>
@@ -135,7 +154,29 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <div id="overview-body"></div>
 </main>
 <main id="board-view" hidden>
-<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button></header>
+<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button><button id="steps-toggle" type="button" aria-controls="steps" aria-label="How the board works" title="How the board works">?</button></header>
+<ol id="steps" aria-label="How the board works"></ol>
+<div id="sample" hidden>
+<span>These sample cards show how the board works. Cards that already have a branch are kept.</span>
+<button id="sample-dismiss" type="button">Remove sample cards</button>
+</div>
+<div id="filters" role="search">
+<input id="filter-text" type="search" maxlength="200" placeholder="Search cards" aria-label="Search cards">
+<select id="filter-label" aria-label="Filter by label"><option value="">Any label</option></select>
+<select id="filter-due" aria-label="Filter by due date">
+<option value="">Any due date</option>
+<option value="overdue">Overdue</option>
+<option value="week">This week</option>
+</select>
+<select id="filter-branch" aria-label="Filter by branch state">
+<option value="">Any branch state</option>
+<option value="none">No branch</option>
+<option value="progress">In progress</option>
+<option value="merged">Merged</option>
+</select>
+<button id="filter-clear" type="button">Clear</button>
+<span id="filter-count" role="status"></span>
+</div>
 <section id="review" aria-labelledby="review-title" hidden>
 <h2 id="review-title"></h2>
 <p id="review-info"></p>
@@ -145,6 +186,12 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <input id="review-message" type="text" maxlength="200" autocomplete="off">
 <button type="submit">Commit</button>
 </form>
+<div id="review-github">
+<button id="review-push" type="button" aria-describedby="review-push-why">Push branch</button>
+<span id="review-push-why"></span>
+<button id="review-pr" type="button" aria-describedby="review-pr-why">Open PR…</button>
+<span id="review-pr-why"></span>
+</div>
 </section>
 <div id="board"></div>
 </main>
@@ -155,6 +202,33 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <main id="activity" hidden>
 <h1>Activity</h1>
 <div id="activity-body"></div>
+</main>
+<main id="settings" hidden>
+<h1>Settings</h1>
+<section>
+<h2>Labels</h2>
+<div id="labels-body"></div>
+</section>
+<section>
+<h2>Sample board</h2>
+<p>Adds any missing sample cards to the first column. Nothing is deleted.</p>
+<button id="restore-sample" type="button">Restore sample board</button>
+</section>
+<section>
+<h2>Export board</h2>
+<p>Saves the columns, cards and labels to a JSON file. The activity log is not included.</p>
+<button id="export-board" type="button">Export board…</button>
+</section>
+<section>
+<h2>Import board</h2>
+<p>Replaces this board with one from an export file, after a question. Git is not touched.</p>
+<button id="import-board" type="button">Import board…</button>
+</section>
+<section>
+<h2>Delete all data</h2>
+<p>Deletes everything KanbanLight stored for this workspace, after a question. Git branches and files are not touched.</p>
+<button id="delete-all" type="button">Delete all data…</button>
+</section>
 </main>
 </div>
 <dialog id="dialog"></dialog>

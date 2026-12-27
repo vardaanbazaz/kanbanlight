@@ -111,6 +111,8 @@ test('commit: refused before add runs when it would take the wrong files', async
   assert.deepEqual(await commitPaths(GIT, dir, ['b.txt', 'c.txt'], 'both'), { ok: true });
 });
 
+const NO_REMOTE = 'This repository has no GitHub remote named origin';
+
 /** The Review column's move, panel and commit, through the board. */
 test('review: only on the card\'s own branch; the panel lists changes and commits the ticked ones', async () => {
   const dir = repo();
@@ -132,7 +134,7 @@ test('review: only on the card\'s own branch; the panel lists changes and commit
   assert.match(board.notice?.text ?? '', /review column first/);
   await move(board, card, 'Review');
   assert.equal(columnOf(board, card), 'Review');
-  const base = { cardId: card.id, title: 'Fix login', branch: 'kl/fix-login', base: 'main' };
+  const base = { cardId: card.id, title: 'Fix login', branch: 'kl/fix-login', base: 'main', github: { push: NO_REMOTE, pr: NO_REMOTE, link: null } };
   assert.deepEqual((await board.view()).review, { ...base, files: [], total: 0, ahead: 0 });
 
   writeFileSync(join(dir, 'a.txt'), 'changed\n');
@@ -539,7 +541,8 @@ test('branches page: rows, switch, and delete only from main; the card loses jus
   const asked: string[] = [];
   let answer = false;
   const { dir, board, card, store } = await setup((d) => commit(d, 'b.txt', 'new\n'), undefined, { confirm: async (t) => (asked.push(t), answer) });
-  assert.equal((await board.view()).branches, null); // Git is read for them only while the page is shown.
+  await board.handle({ type: 'section', section: 'board' });
+  assert.equal((await board.view()).branches, null); // Git is read for them only while the page or the Overview is shown.
   await board.handle({ type: 'section', section: 'branches' });
   g(dir, 'branch', 'kl/loose', 'main');
   const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);

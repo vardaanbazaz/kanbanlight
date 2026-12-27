@@ -1,5 +1,6 @@
 // Makes a throwaway repo to try the extension on. Git only ever runs inside repos this script made.
 //   npm run test-repo                    a new repo, with main holding a 5-line a.txt
+//   npm run test-repo -- --remote <o/r>  the same, with origin set to github.com/<o/r>, and main pushed there
 //   npm run test-repo -- diverge <repo>  commits a change to line 1 of a.txt on main, to force a conflict
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,12 +19,34 @@ const newDir = () => realpathSync(mkdtempSync(join(tmpdir(), PREFIX)));
 const extension = join(dirname(fileURLToPath(import.meta.url)), '..');
 const [mode, target] = process.argv.slice(2);
 
-if (mode === undefined) {
+const remote = mode === '--remote';
+if (remote) {
+  // Checked before anything is made. The real project must never be the target of a test.
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/.test(target ?? '') || /\/\.{1,2}$|\.git$/i.test(target)) fail('Give the remote as <owner>/<repo>.');
+  if (/kanbanlight/i.test(target)) fail('Refused: use a throwaway repository, not one named after KanbanLight.');
+}
+
+if (mode === undefined || remote) {
   const dir = newDir();
   git(dir, 'init', '-q', '-b', 'main');
   writeFileSync(join(dir, 'a.txt'), 'line 1\nline 2\nline 3\nline 4\nline 5\n');
   git(dir, 'add', 'a.txt');
   git(dir, 'commit', '-q', '-m', 'init');
+  if (remote) {
+    git(dir, 'remote', 'add', 'origin', `https://github.com/${target}.git`);
+    try {
+      // The script's one network call: a pull request needs main on GitHub. Never forced, and it never waits for a password.
+      execFileSync('git', ['-C', dir, 'push', '-u', 'origin', 'main'], { stdio: 'inherit', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      console.log(`Pushed main to github.com/${target}.
+`);
+    } catch {
+      process.exitCode = 1; // The repo is kept, so it can be used once the push works.
+      console.error(`Could not push main to github.com/${target}. If that repository does not exist yet:
+  gh repo create ${target} --private
+Then: git -C "${dir}" push -u origin main
+`);
+    }
+  }
   console.log(`Repo: ${dir}
 
 code --extensionDevelopmentPath="${extension}" "${dir}"
@@ -52,5 +75,5 @@ code --extensionDevelopmentPath="${extension}" "${dir}"
   }
   console.log('main now changes line 1 of a.txt.');
 } else {
-  fail('Usage: npm run test-repo [-- diverge <repo>]');
+  fail('Usage: npm run test-repo [-- diverge <repo> | -- --remote <owner/repo>]');
 }

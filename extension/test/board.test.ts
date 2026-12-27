@@ -283,7 +283,7 @@ test('branch: renaming a card keeps the branch it was given', async () => {
   const board = await load(dir);
   const card = await addCard(board, 'Fix login');
   await move(board, card, 'In Progress');
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Repair sign in', description: 'details' });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Repair sign in', description: 'details', labels: [], due: null });
   assert.equal(card.title, 'Repair sign in');
   assert.equal(card.branch, 'kl/fix-login');
   await move(board, card, 'Review');
@@ -363,13 +363,13 @@ test('storage: the board survives a reload; first run seeds the default board', 
   assert.equal(a.data.cards.length, 0);
   assert.ok(store.raw.has(STORE_KEY));
   const card = await addCard(a, 'Fix login');
-  await a.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'Line one\nLine two' });
+  await a.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'Line one\nLine two', labels: [], due: null });
   await move(a, card, 'In Progress');
   await a.handle({ type: 'addColumn', name: 'Blocked', action: 'none' });
   const b = await Board.load({ gitPath: 'git', dir, store, trusted: () => true });
   assert.deepEqual(b.data, a.data);
   assert.notEqual(b.data, a.data);
-  assert.equal(JSON.parse(store.raw.get(STORE_KEY) as string).version, 1);
+  assert.equal(JSON.parse(store.raw.get(STORE_KEY) as string).version, 2);
   const v = await b.view();
   assert.equal(v.cards[0].branch, 'kl/fix-login');
   assert.equal(v.cards[0].branch, v.currentBranch); // The page highlights this card as active.
@@ -393,8 +393,8 @@ test('messages from the webview are validated', () => {
   const ok = [
     { type: 'ready' },
     { type: 'move', cardId: 'c1', columnId: 'done' },
-    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(200), description: 'd'.repeat(20_000) },
-    { type: 'editCard', cardId: 'a1', title: 't', description: '' },
+    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(200), description: 'd'.repeat(20_000), labels: [], due: null },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: null },
     { type: 'deleteCard', cardId: 'a1' },
     { type: 'addColumn', name: 'n'.repeat(50), action: 'start' },
     { type: 'editColumn', columnId: 'a1', name: 'n', action: 'none' },
@@ -411,6 +411,15 @@ test('messages from the webview are validated', () => {
     { type: 'section', section: 'board' },
     { type: 'section', section: 'branches' },
     { type: 'section', section: 'activity' },
+    { type: 'section', section: 'settings' },
+    { type: 'dismissSample' },
+    { type: 'restoreSample' },
+    { type: 'steps', collapsed: false },
+    { type: 'exportBoard' },
+    { type: 'addLabel', name: 'Bug', color: 'red' },
+    { type: 'deleteLabel', labelId: 'a1' },
+    { type: 'importBoard' },
+    { type: 'deleteAll' },
   ];
   for (const m of ok) assert.deepEqual(parseMessage(m), m, JSON.stringify(m));
   for (const bad of [
@@ -424,9 +433,9 @@ test('messages from the webview are validated', () => {
     { type: 'ready', extra: true },
     { type: 'run', cmd: 'git reset --hard' },
     { type: 'toString' },
-    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(201), description: '' },
-    { type: 'addCard', columnId: 'a1', title: '   ', description: '' },
-    { type: 'addCard', columnId: 'a1', title: 't', description: 'd'.repeat(20_001) },
+    { type: 'addCard', columnId: 'a1', title: 'x'.repeat(201), description: '', labels: [], due: null },
+    { type: 'addCard', columnId: 'a1', title: '   ', description: '', labels: [], due: null },
+    { type: 'addCard', columnId: 'a1', title: 't', description: 'd'.repeat(20_001), labels: [], due: null },
     { type: 'addCard', columnId: 'a1', title: 't' },
     { type: 'editCard', cardId: 'a1', title: 't', description: '', branch: 'kl/x' },
     { type: 'addColumn', name: 'n'.repeat(51), action: 'none' },
@@ -447,7 +456,20 @@ test('messages from the webview are validated', () => {
     { type: 'openFile', path: 'a\0b' },
     { type: 'openFile', path: 'a'.repeat(4097) },
     { type: 'section' },
-    { type: 'section', section: 'settings' },
+    { type: 'steps' },
+    { type: 'steps', collapsed: 1 },
+    { type: 'dismissSample', dismissed: true },
+    { type: 'importBoard', path: '/etc/passwd' },
+    { type: 'addLabel', name: '  ', color: 'red' },
+    { type: 'addLabel', name: 'n'.repeat(21), color: 'red' },
+    { type: 'addLabel', name: 'a\nb', color: 'red' },
+    { type: 'addLabel', name: 'Bug', color: '#ff0000' },
+    { type: 'deleteLabel', labelId: '../x' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: '2026-02-30' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: [], due: '' },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: Array(6).fill('a1'), due: null },
+    { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: 'a1', due: null },
+    { type: 'deleteAll', confirmed: true },
     { type: 'section', section: 'Overview' },
     { type: 'section', section: 1 },
     { type: 'section', section: 'board', extra: true },
@@ -458,7 +480,7 @@ test('messages from the webview are validated', () => {
 
 test('cards: at most 500', async () => {
   const board = await load(null);
-  for (let i = 0; i < 501; i++) await board.handle({ type: 'addCard', columnId: colId(board, 'Backlog'), title: `t${i}`, description: '' });
+  for (let i = 0; i < 501; i++) await board.handle({ type: 'addCard', columnId: colId(board, 'Backlog'), title: `t${i}`, description: '', labels: [], due: null });
   assert.equal(board.data.cards.length, 500);
   assert.match(board.notice?.text ?? '', /at most 500 cards/);
 });
@@ -468,8 +490,8 @@ test('activity: every card, column and branch event is recorded with names only'
   const store = memStore();
   const board = await Board.load({ gitPath: 'git', dir, store, trusted: () => true, confirm: async () => true });
   const card = await addCard(board, 'Fix login');
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description' });
-  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '' });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix login', description: 'only the description', labels: [], due: null });
+  await board.handle({ type: 'editCard', cardId: card.id, title: 'Fix sign in', description: '', labels: [], due: null });
   await move(board, card, 'Backlog');
   await move(board, card, 'In Progress');
   await move(board, card, 'Review');
@@ -547,7 +569,7 @@ test('activity: capped at 1,000 events, oldest dropped first', async () => {
   assert.deepEqual(kept.at(-1), { type: 'columnRenamed', from: `n${MAX_EVENTS - 1}`, to: `n${MAX_EVENTS}` });
 });
 
-test('storage: activity survives a reload under the board schema version; bad activity is kept aside', async () => {
+test('storage: activity survives a reload under its own version; bad activity is kept aside', async () => {
   const store = memStore();
   let t = 1_000;
   const a = await Board.load({ gitPath: 'git', dir: null, store, now: () => t++ });
@@ -588,7 +610,7 @@ test('overview: current card, counts per column and the last 10 events newest fi
   let t = 0;
   const board = await load(dir, { now: () => t });
   let v = await board.view();
-  assert.equal(v.section, 'overview');
+  assert.equal(v.section, 'board');
   assert.equal(v.overview.currentCard, null);
   assert.deepEqual(v.overview.recent, []);
   const card = await addCard(board, 'Fix login');
@@ -617,7 +639,7 @@ test('overview: current card, counts per column and the last 10 events newest fi
   assert.deepEqual([ago(0, 59_000), ago(0, 60_000), ago(0, 86_400_000), ago(0, 3 * 86_400_000), ago(5, 0)], ['just now', '1 min ago', '1 day ago', '3 days ago', 'just now']);
 });
 
-test('section: remembered per workspace, even while a change runs, and defaults to Overview', async () => {
+test('section: remembered per workspace, even while a change runs, and a fresh board opens on Board', async () => {
   const store = memStore();
   const board = await Board.load({ gitPath: 'git', dir: null, store });
   board.busy = true;
@@ -625,8 +647,10 @@ test('section: remembered per workspace, even while a change runs, and defaults 
   board.busy = false;
   assert.equal(store.get(SECTION_KEY), 'board');
   assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
-  await store.update(SECTION_KEY, 'settings');
-  assert.equal((await board.view()).section, 'overview');
+  await store.update(SECTION_KEY, 'nowhere');
+  assert.equal((await board.view()).section, 'board');
+  await store.update(SECTION_KEY, 'overview');
+  assert.equal((await board.view()).section, 'overview'); // A stored section is kept.
   assert.equal(stored(store).length, 0); // Not an activity event.
 });
 

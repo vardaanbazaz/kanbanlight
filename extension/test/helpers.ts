@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as assert from 'node:assert/strict';
 import { ActivityEvent } from '../src/activity';
-import { ACTIVITY_KEY, Board, BoardDeps } from '../src/board';
+import { ACTIVITY_KEY, Board, BoardDeps, UI_KEY } from '../src/board';
 import { Card } from '../src/model';
 import { GitRunner } from '../src/git';
 
@@ -61,11 +61,15 @@ export function commitOn(dir: string, branch: string, file: string): void {
   g(dir, 'commit', '-q', '-m', branch);
 }
 
-/** Workspace storage that keeps only JSON, as VS Code's Memento does, so a reload sees copies. */
-export function memStore(): BoardDeps['store'] & { raw: Map<string, string> } {
-  const raw = new Map<string, string>();
+/**
+ * Workspace storage that keeps only JSON, as VS Code's Memento does, so a reload sees copies. Unless `fresh`,
+ * the sample cards count as dismissed, so a test starts from an empty board.
+ */
+export function memStore(fresh = false): BoardDeps['store'] & { raw: Map<string, string> } {
+  const raw = new Map<string, string>(fresh ? [] : [[UI_KEY, JSON.stringify({ dismissed: true, stepsCollapsed: false })]]);
   return {
     raw,
+    keys: () => [...raw.keys()],
     get: (k) => (raw.has(k) ? JSON.parse(raw.get(k) as string) : undefined),
     update: async (k, v) => void (v === undefined ? raw.delete(k) : raw.set(k, JSON.stringify(v))),
   };
@@ -82,7 +86,7 @@ export function colId(b: Board, name: string): string {
 }
 
 export async function addCard(b: Board, title: string, column = 'To Do'): Promise<Card> {
-  await b.handle({ type: 'addCard', columnId: colId(b, column), title, description: '' });
+  await b.handle({ type: 'addCard', columnId: colId(b, column), title, description: '', labels: [], due: null });
   const card = b.data.cards.at(-1);
   assert.ok(card && card.title === title.trim());
   return card;

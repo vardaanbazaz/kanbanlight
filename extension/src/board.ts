@@ -13,6 +13,7 @@ import {
   aheadBehind,
   branchExists,
   branchNameFor,
+  cardBranchNames,
   cardBranches,
   changedFiles,
   commitPaths,
@@ -22,27 +23,76 @@ import {
   deleteBranch,
   finishMerge,
   gitAccess,
+  githubOrigin,
   mergeBranch,
   mergeHead,
   nameFiles,
+  no,
   planMerge,
+  planPush,
+  pushBranch,
+  PushPlan,
+  remoteProblem,
   repoRoot,
   startBranch,
 } from './git';
-import { BoardData, CARD_BRANCH, Card, Column, GIT_ACTIONS, GitAction, ID, LIMITS, MAX_FILES, MergeRecord, NO_BRANCH, RepoState, SCHEMA_VERSION, actionLine, defaultBoard, isName, newId, parseBoard, parseMerge, uniqueBranch } from './model';
+import { createPr, findPr, ghProblem, parseRemote } from './github';
+import {
+  BoardData,
+  CARD_BRANCH,
+  Card,
+  Column,
+  GIT_ACTIONS,
+  GitAction,
+  ID,
+  LABEL_COLORS,
+  Label,
+  LabelColor,
+  LIMITS,
+  MAX_FILES,
+  MAX_IMPORT_BYTES,
+  MergeRecord,
+  NO_BRANCH,
+  PR_URL,
+  RECORD_VERSION,
+  RepoState,
+  SAMPLE_TITLES,
+  UiState,
+  actionLine,
+  defaultBoard,
+  dueState,
+  exportText,
+  isDate,
+  isName,
+  localDay,
+  migrate,
+  newCardFields,
+  newId,
+  parseBoard,
+  parseExport,
+  parseMerge,
+  parseUi,
+  sampleCard,
+  uniqueBranch,
+} from './model';
 
 export interface Notice {
   kind: 'ok' | 'error';
   text: string;
+  /** The card whose pull request the notice offers to open. */
+  openPr?: string;
 }
 
 export interface BoardView {
   type: 'state';
   columns: Array<Column & { actionText: string }>;
-  cards: Card[];
+  cards: CardView[];
+  labels: Label[];
   currentBranch: string | null;
   /** Why currentBranch is null ('No folder open', 'Folder not trusted', 'Not a Git repository'); null when it is not. */
   noBranch: string | null;
+  /** The branch cards merge into; null without one, or when Git cannot be asked. */
+  base: string | null;
   /** The merge in progress, whoever started it: its card's title (null if not from the board) and how many files conflict. */
   merge: { card: string | null; conflicts: number } | null;
   review: Review | null;
@@ -52,9 +102,15 @@ export interface BoardView {
   overview: Overview;
   /** The whole log, newest first. `result` is null for events that ran no Git. */
   activity: Array<{ text: string; when: string; result: Result | null }>;
-  /** Read only while the Branches page is the one shown; null otherwise, or when there is no repository. */
+  stepsCollapsed: boolean;
+  /** Read only while the Branches page or the Overview is the one shown; null otherwise, or when there is no repository. */
   branches: { base: string | null; rows: BranchRow[] } | null;
 }
+
+/** `unknown` is a card with a branch while Git cannot be asked. */
+export type BranchState = 'none' | 'progress' | 'merged' | 'unknown';
+/** `startBranch` is the branch starting work would use; null when the title gives none or Git cannot be asked. */
+export type CardView = Card & { overdue: boolean; thisWeek: boolean; branchState: BranchState; startBranch: string | null };
 
 export interface BranchRow {
   name: string;
@@ -64,6 +120,8 @@ export interface BranchRow {
   behind: number | null;
   subject: string;
   when: string;
+  /** Not merged, and the last commit is more than STALE_DAYS old. */
+  stale: boolean;
   current: boolean;
 }
 
@@ -78,9 +136,11 @@ export interface Review {
   /** With no changed files: how many commits the branch has that `base` lacks. Null if unknown. */
   ahead: number | null;
   base: string | null;
+  /** Why Push branch and Open PR are off, in plain words; null when the button works. `link` is the card's pull request. */
+  github: { push: string | null; pr: string | null; link: string | null };
 }
 
-export const SECTIONS = ['overview', 'board', 'branches', 'activity'] as const;
+export const SECTIONS = ['overview', 'board', 'branches', 'activity', 'settings'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** What the Overview shows: the card owning the current branch, card counts, the latest events. */
@@ -91,6 +151,7 @@ export interface Overview {
 }
 
 export const RECENT = 10;
+const STALE_DAYS = 14;
 /** Conflicted files opened for the user when a merge stops; the notice names them. */
 const MAX_OPENED = 10;
 
@@ -113,13 +174,26 @@ const BLOCKED: Record<Reason, string> = {
   markers: 'conflict markers left',
   timeout: 'git took too long',
   'git-error': 'git error',
+  'no-remote': 'no GitHub remote named origin',
+  'remote-changed': 'remote changed',
+  'push-url': 'origin pushes to a different URL',
+  'not-ahead': 'no commits to push',
+  'not-pushed': 'branch not pushed',
+  unreachable: 'could not reach origin',
+  'no-remote-base': 'default branch not on origin',
+  'gh-missing': 'gh not installed',
+  'gh-signed-out': 'gh not signed in',
+  'gh-error': 'gh error',
+  'pr-unknown': 'pull request not confirmed',
 };
 
 export type InboundMessage =
   | { type: 'ready' }
   | { type: 'move'; cardId: string; columnId: string }
-  | { type: 'addCard'; columnId: string; title: string; description: string }
-  | { type: 'editCard'; cardId: string; title: string; description: string }
+  | { type: 'addCard'; columnId: string; title: string; description: string; labels: string[]; due: string | null }
+  | { type: 'editCard'; cardId: string; title: string; description: string; labels: string[]; due: string | null }
+  | { type: 'addLabel'; name: string; color: LabelColor }
+  | { type: 'deleteLabel'; labelId: string }
   | { type: 'deleteCard'; cardId: string }
   | { type: 'addColumn'; name: string; action: GitAction }
   | { type: 'editColumn'; columnId: string; name: string; action: GitAction }
@@ -127,10 +201,19 @@ export type InboundMessage =
   | { type: 'deleteColumn'; columnId: string }
   | { type: 'commit'; cardId: string; paths: string[]; message: string }
   | { type: 'openFile'; path: string }
+  | { type: 'push'; cardId: string }
+  | { type: 'createPr'; cardId: string }
+  | { type: 'openPr'; cardId: string }
   | { type: 'switchBranch'; branch: string }
   | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
   | { type: 'abortMerge' }
+  | { type: 'dismissSample' }
+  | { type: 'restoreSample' }
+  | { type: 'steps'; collapsed: boolean }
+  | { type: 'exportBoard' }
+  | { type: 'importBoard' }
+  | { type: 'deleteAll' }
   | { type: 'section'; section: Section };
 
 type Check = (v: unknown) => boolean;
@@ -139,6 +222,11 @@ const title: Check = (v) => isName(v, LIMITS.title);
 const description: Check = (v) => typeof v === 'string' && v.length <= LIMITS.description;
 const name: Check = (v) => isName(v, LIMITS.columnName);
 const action: Check = (v) => (GIT_ACTIONS as readonly unknown[]).includes(v);
+
+const labelIds: Check = (v) => Array.isArray(v) && v.length <= LIMITS.cardLabels && v.every(id);
+const due: Check = (v) => v === null || isDate(v);
+const labelName: Check = (v) => isName(v, LIMITS.labelName) && !/\p{Cc}/u.test(v);
+const color: Check = (v) => (LABEL_COLORS as readonly unknown[]).includes(v);
 
 /** Only the shape: Board accepts a path only when a fresh `git status` lists it. */
 const filePath: Check = (v) => typeof v === 'string' && v.length > 0 && v.length <= 4096 && !v.includes('\0');
@@ -151,8 +239,10 @@ const cardBranch: Check = (v) => typeof v === 'string' && v.length <= 250 && CAR
 const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   ready: {},
   move: { cardId: id, columnId: id },
-  addCard: { columnId: id, title, description },
-  editCard: { cardId: id, title, description },
+  addCard: { columnId: id, title, description, labels: labelIds, due },
+  editCard: { cardId: id, title, description, labels: labelIds, due },
+  addLabel: { name: labelName, color },
+  deleteLabel: { labelId: id },
   deleteCard: { cardId: id },
   addColumn: { name, action },
   editColumn: { columnId: id, name, action },
@@ -160,10 +250,19 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   deleteColumn: { columnId: id },
   commit: { cardId: id, paths: filePaths, message },
   openFile: { path: filePath },
+  push: { cardId: id },
+  createPr: { cardId: id },
+  openPr: { cardId: id },
   switchBranch: { branch: cardBranch },
   deleteBranch: { branch: cardBranch },
   finishMerge: {},
   abortMerge: {},
+  dismissSample: {},
+  restoreSample: {},
+  steps: { collapsed: (v) => typeof v === 'boolean' },
+  exportBoard: {},
+  importBoard: {},
+  deleteAll: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
 };
 
@@ -220,7 +319,11 @@ function real(p: string): string {
 export interface Store {
   get(key: string): unknown;
   update(key: string, value: unknown): PromiseLike<void>;
+  keys(): readonly string[];
 }
+
+/** Every key KanbanLight stores starts with this. */
+const KEY_PREFIX = 'kanbanlight.';
 
 export const STORE_KEY = 'kanbanlight.board';
 export const UNREADABLE_KEY = 'kanbanlight.board.unreadable';
@@ -229,6 +332,7 @@ export const ACTIVITY_UNREADABLE_KEY = 'kanbanlight.activity.unreadable';
 /** The card a merge in progress belongs to, so the banner survives a window reload. */
 export const MERGE_KEY = 'kanbanlight.merge';
 export const SECTION_KEY = 'kanbanlight.section';
+export const UI_KEY = 'kanbanlight.ui';
 
 export interface BoardDeps {
   gitPath: string;
@@ -245,28 +349,57 @@ export interface BoardDeps {
    * was deleted, or a conflicted file to edit.
    */
   openFile?: (fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict') => Promise<void>;
+  /** Opens a pull request in the browser. Called only with a link that matches PR_URL. */
+  openUrl?: (url: string) => Promise<void>;
+  /** `owner/repo` of a remote URL, or null. `parseRemote` unless a test uses a local folder as the remote. */
+  parseRemote?: (url: string) => string | null;
+  /** Asks where to save `text`, suggesting `name`, and writes it there. False when the user cancelled. */
+  saveFile?: (name: string, text: string) => Promise<boolean>;
+  /** Asks for a file to import. Null when the user cancelled. `read` runs only once `size` is known to be fine. */
+  pickFile?: () => Promise<{ size: number; read: () => Promise<Uint8Array> } | null>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
+
+function freeBranch(title: string, taken: ReadonlySet<string>): string | null {
+  const base = branchNameFor(title);
+  return base && uniqueBranch(base, taken);
+}
+
+const GH_CACHE_MS = 30_000;
+
+/** "1 card", "2 cards". */
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+const contents = (d: BoardData): string => [count(d.columns.length, 'column'), count(d.cards.length, 'card'), count(d.labels.length, 'label')].join(', ');
 
 export class Board {
   notice: Notice | null = null;
   busy = false;
   /** Set when an event was recorded during the current change, so it is saved even if the board was not. */
   private logged = false;
+  /** Whether Git was merging at the last refresh; null when Git has not been asked or may not run. */
+  private merging: boolean | null = null;
+  /** The last answer about `gh`, or the question still running, so refreshes share one. */
+  private ghAsked: { at: number; problem: Promise<Refusal | null> } | null = null;
 
   private constructor(
     private readonly deps: BoardDeps,
-    readonly data: BoardData,
-    readonly activity: ActivityData,
+    public data: BoardData,
+    public activity: ActivityData,
   ) {
     this.git = { path: deps.gitPath, trusted: () => deps.trusted?.() ?? false };
+    this.ui = parseUi(deps.store.get(UI_KEY));
+    if (deps.store.get(UI_KEY) === undefined) this.ui.stepsCollapsed = this.hasMerged(); // A board from before the steps existed.
   }
 
   private readonly git: GitRunner;
+  private ui: UiState;
 
   /**
-   * Reads the saved board, or seeds the default one on first run. Saved data that fails validation is
+   * Reads the saved board, or seeds the default one on first run, with the sample cards in To Do. Saved data that fails validation is
    * copied to UNREADABLE_KEY, never silently dropped, and a new board is started. Activity that fails
    * validation is copied to ACTIVITY_UNREADABLE_KEY in the same way, without touching the board.
    */
@@ -275,12 +408,14 @@ export class Board {
     const activity = parseActivity(structuredClone(rawActivity));
     if (!activity && rawActivity !== undefined) await deps.store.update(ACTIVITY_UNREADABLE_KEY, rawActivity);
     const raw: unknown = deps.store.get(STORE_KEY);
-    const saved = parseBoard(structuredClone(raw));
-    const board = new Board(deps, saved ?? defaultBoard(), activity ?? { version: SCHEMA_VERSION, events: [] });
+    const { raw: current, newer } = migrate(structuredClone(raw));
+    const saved = parseBoard(current);
+    const board = new Board(deps, saved ?? defaultBoard(), activity ?? { version: RECORD_VERSION, events: [] });
     if (!saved) {
+      if (raw === undefined && !board.ui.dismissed) board.addSamples(board.data.columns[1]);
       if (raw !== undefined) {
         await deps.store.update(UNREADABLE_KEY, raw);
-        board.notice = { kind: 'error', text: `The saved board could not be read, so a new one was started. The old data is kept in workspace storage under ${UNREADABLE_KEY}.` };
+        board.notice = { kind: 'error', text: `${newer ? 'The saved board was made by a newer KanbanLight' : 'The saved board could not be read'}, so a new one was started. The old data is kept in workspace storage under ${UNREADABLE_KEY}.` };
       }
       await deps.store.update(STORE_KEY, board.data);
     }
@@ -296,25 +431,35 @@ export class Board {
     const base = dir && repo === 'repo' ? await defaultBranch(this.git, dir) : null;
     // Read from Git every time, so a merge survives a reload and one started in a terminal shows too.
     const head = dir && repo === 'repo' ? await mergeHead(this.git, dir) : null;
+    this.merging = repo === 'untrusted' ? null : head !== null;
     const merge = dir && head ? { card: this.mergeCard(head)?.title ?? null, conflicts: (await conflictedFiles(this.git, dir))?.length ?? 0 } : null;
     const review = dir && branch && !head ? await this.review(dir, branch, base) : null;
     const now = this.now();
+    const existing = dir && repo === 'repo' ? await cardBranchNames(this.git, dir) : null;
+    const states = await this.branchStates(dir, existing, base);
+    const taken = existing && this.takenBranches(existing);
+    const startBranch = (c: Card): string | null => c.branch ?? (taken && freeBranch(c.title, taken));
+    const today = localDay(now);
+    const last = this.data.columns.at(-1)?.id;
     const stored = this.deps.store.get(SECTION_KEY);
-    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
+    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
     const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
-    const branches = dir && repo === 'repo' && section === 'branches' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
+    const branches = dir && repo === 'repo' && (section === 'branches' || section === 'overview') ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
-      cards: this.data.cards.map((c) => ({ ...c })),
+      cards: this.data.cards.map((c) => ({ ...c, labels: [...c.labels], branchState: states.get(c.id) ?? 'none', startBranch: existing && startBranch(c), ...dueState(c.due, today, c.columnId === last) })),
+      labels: this.data.labels.map((l) => ({ ...l })),
       currentBranch: branch,
       noBranch: repo === 'repo' ? null : NO_BRANCH[repo],
+      base,
       merge,
       review,
       notice: this.notice,
       busy: this.busy,
       section,
       activity,
+      stepsCollapsed: this.ui.stepsCollapsed,
       branches,
       overview: {
         currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
@@ -322,6 +467,23 @@ export class Board {
         recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
       },
     };
+  }
+
+  /**
+   * Each card's branch state. Merged needs all of: the branch exists, the card is in a column that merges,
+   * and the branch has nothing the default branch lacks. `existing` is null when Git cannot be asked.
+   */
+  private async branchStates(dir: string | null, existing: ReadonlySet<string> | null, base: string | null): Promise<Map<string, BranchState>> {
+    const states = new Map<string, BranchState>();
+    for (const c of this.data.cards) {
+      if (!c.branch || (existing && !existing.has(c.branch))) continue;
+      let state: BranchState = existing ? 'progress' : 'unknown';
+      if (dir && existing && base && this.data.columns.find((x) => x.id === c.columnId)?.action === 'merge') {
+        if ((await aheadBehind(this.git, dir, base, c.branch))?.ahead === 0) state = 'merged';
+      }
+      states.set(c.id, state);
+    }
+    return states;
   }
 
   private async branchRows(dir: string, current: string | null, base: string | null, now: number): Promise<BranchRow[]> {
@@ -335,6 +497,7 @@ export class Board {
         behind: count?.behind ?? null,
         subject: b.subject,
         when: ago(b.at, now),
+        stale: !!count && count.ahead > 0 && now - b.at > STALE_DAYS * 86_400_000,
         current: b.name === current,
       });
     }
@@ -347,6 +510,8 @@ export class Board {
 
   /** Records one event; it is saved with the change that made it. */
   private log<T extends EventType>(type: T, fields: EventFields<T>): void {
+    // The first merge means the steps are understood. Later ones leave them as the user set them.
+    if ((type === 'merged' || type === 'mergeFinished') && !this.hasMerged()) this.ui.stepsCollapsed = true;
     append(this.activity.events, { at: this.now(), type, ...fields } as ActivityEvent);
     this.logged = true;
   }
@@ -359,20 +524,35 @@ export class Board {
   async handle(msg: InboundMessage): Promise<void> {
     // The section is a page setting, not a board change, so it is saved even while a change runs.
     if (msg.type === 'section') return void (await this.deps.store.update(SECTION_KEY, msg.section));
+    if (msg.type === 'steps') {
+      this.ui.stepsCollapsed = msg.collapsed;
+      return this.saveUi();
+    }
     if (msg.type === 'ready' || this.busy) return;
     this.busy = true;
     this.logged = false;
     try {
       this.notice = null;
       if (await this.apply(msg)) await this.deps.store.update(STORE_KEY, this.data);
-      if (this.logged) await this.deps.store.update(ACTIVITY_KEY, this.activity);
+      if (this.logged) {
+        await this.deps.store.update(ACTIVITY_KEY, this.activity);
+        await this.saveUi();
+      }
     } finally {
       this.busy = false;
     }
   }
 
+  private hasMerged(): boolean {
+    return this.activity.events.some((e) => e.type === 'merged' || e.type === 'mergeFinished');
+  }
+
+  private async saveUi(): Promise<void> {
+    await this.deps.store.update(UI_KEY, this.ui);
+  }
+
   /** Returns true when the board changed and needs saving. */
-  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' }>): Promise<boolean> {
+  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' | 'steps' }>): Promise<boolean> {
     const d = this.data;
     const card = 'cardId' in m ? d.cards.find((c) => c.id === m.cardId) : undefined;
     const col = 'columnId' in m ? d.columns.find((c) => c.id === m.columnId) : undefined;
@@ -382,7 +562,7 @@ export class Board {
       case 'addCard':
         if (!col) return false;
         if (d.cards.length >= LIMITS.cards) return this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
-        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null });
+        d.cards.push({ id: this.freshId(), title: m.title.trim(), description: m.description, columnId: col.id, branch: null, ...newCardFields(), labels: this.knownLabels(m.labels), due: m.due });
         this.log('cardCreated', { card: m.title.trim(), column: col.name });
         return true;
       case 'editCard':
@@ -390,7 +570,26 @@ export class Board {
         if (card.title !== m.title.trim()) this.log('cardRenamed', { from: card.title, to: m.title.trim() });
         card.title = m.title.trim(); // The branch, once assigned, stays.
         card.description = m.description;
+        card.labels = this.knownLabels(m.labels);
+        card.due = m.due;
+        card.sample = false; // Edited, so it is the user's own now and dismissing the samples keeps it.
         return true;
+      case 'addLabel': {
+        const name = m.name.trim();
+        if (d.labels.length >= LIMITS.labels) return this.fail(`A board holds at most ${LIMITS.labels} labels. Nothing was changed.`);
+        if (d.labels.some((l) => l.name.trim().toLowerCase() === name.toLowerCase())) return this.fail(`A label named "${name}" already exists. Nothing was changed.`);
+        d.labels.push({ id: this.freshId(), name, color: m.color });
+        return true;
+      }
+      case 'deleteLabel': {
+        const label = d.labels.find((l) => l.id === m.labelId);
+        if (!label) return false;
+        const used = d.cards.filter((c) => c.labels.includes(label.id)).length;
+        if (!(await this.confirm(`Delete the label "${label.name}"? It is removed from ${count(used, 'card')}. The cards are kept.`, 'Delete label'))) return false;
+        d.labels.splice(d.labels.indexOf(label), 1);
+        for (const c of d.cards) c.labels = c.labels.filter((l) => l !== label.id);
+        return true;
+      }
       case 'deleteCard': {
         if (!card) return false;
         const kept = card.branch ? `Its Git branch ${card.branch} is kept; only the card is deleted.` : 'It has no Git branch.';
@@ -430,6 +629,12 @@ export class Board {
         return !!card && this.commit(card, m.paths, m.message.trim());
       case 'openFile':
         return this.openFile(m.path);
+      case 'push':
+        return !!card && this.push(card);
+      case 'createPr':
+        return !!card && this.createPr(card);
+      case 'openPr':
+        return !!card && this.openPr(card);
       case 'switchBranch':
         return this.switchTo(m.branch);
       case 'deleteBranch':
@@ -438,7 +643,106 @@ export class Board {
         return this.finish();
       case 'abortMerge':
         return this.abort();
+      case 'dismissSample':
+        return this.dismissSample();
+      case 'restoreSample':
+        return this.restoreSample();
+      case 'exportBoard':
+        return this.exportBoard();
+      case 'importBoard':
+        return this.importBoard();
+      case 'deleteAll':
+        return this.deleteAll();
     }
+  }
+
+  /** Adds the sample cards whose titles are not on the board yet, as far as the card limit allows. Returns how many. */
+  private addSamples(col: Column): number {
+    const { cards } = this.data;
+    const titles = SAMPLE_TITLES.filter((t) => !cards.some((c) => c.title === t)).slice(0, LIMITS.cards - cards.length);
+    for (const t of titles) cards.push(sampleCard(this.freshId(), t, col.id));
+    return titles.length;
+  }
+
+  private restoreSample(): boolean {
+    const col = this.data.columns[0];
+    const added = this.addSamples(col);
+    if (added > 0) this.notice = { kind: 'ok', text: `Added ${count(added, 'sample card')}` };
+    else if (this.data.cards.length >= LIMITS.cards) this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
+    else this.notice = { kind: 'ok', text: 'All sample cards are already on the board' };
+    return added > 0;
+  }
+
+  /** Removes the sample cards that have no branch. The others stay as normal cards. Runs no Git. */
+  private async dismissSample(): Promise<boolean> {
+    for (const c of this.data.cards.filter((x) => x.sample && !x.branch)) this.log('cardDeleted', { card: c.title });
+    this.data.cards = this.data.cards.filter((c) => !c.sample || c.branch);
+    for (const c of this.data.cards) c.sample = false;
+    this.ui.dismissed = true;
+    await this.saveUi();
+    return true;
+  }
+
+  private async exportBoard(): Promise<false> {
+    const day = localDay(this.now());
+    const text = exportText(this.data);
+    try {
+      if (!(await this.deps.saveFile?.(`kanbanlight-board-${day}.json`, text))) return false;
+    } catch {
+      return this.fail('The board could not be saved to that file.');
+    }
+    const large = Buffer.byteLength(text) > MAX_IMPORT_BYTES ? ' The file is larger than 1 MB, so Import board will not accept it.' : '';
+    this.notice = { kind: 'ok', text: `Exported the board (${contents(this.data)}).${large}` };
+    return false;
+  }
+
+  /**
+   * Refuses to replace or delete the board during a merge, whose card would be lost. Runs no Git: it goes
+   * by the last refresh, or by the stored record when Git could not be asked.
+   */
+  private midMerge(): boolean {
+    if (!(this.merging ?? parseMerge(this.deps.store.get(MERGE_KEY)) !== null)) return false;
+    this.fail('Finish or abort the merge first. Nothing was changed.');
+    return true;
+  }
+
+  private async importBoard(): Promise<boolean> {
+    if (this.midMerge()) return false;
+    const tooLarge = 'This file is larger than 1 MB. Nothing was changed.';
+    let text: string;
+    try {
+      const file = await this.deps.pickFile?.();
+      if (!file) return false;
+      if (file.size > MAX_IMPORT_BYTES) return this.fail(tooLarge);
+      const bytes = await file.read();
+      if (bytes.byteLength > MAX_IMPORT_BYTES) return this.fail(tooLarge); // It grew since its size was read.
+      text = new TextDecoder().decode(bytes);
+    } catch {
+      return this.fail('This file could not be read. Nothing was changed.');
+    }
+    const next = parseExport(text);
+    if (typeof next === 'string') return this.fail(`${next} Nothing was changed.`);
+    const question = `Replace the current board (${count(this.data.cards.length, 'card')}) with the imported one (${count(next.cards.length, 'card')})? This cannot be undone.`;
+    if (!(await this.confirm(`${question}\n\nCurrent board: ${contents(this.data)}.\nImported board: ${contents(next)}.`, 'Replace'))) return false;
+    if (this.midMerge()) return false; // One may have started while the question was open.
+    this.data = next;
+    this.notice = { kind: 'ok', text: `Imported a board with ${contents(next)}.` };
+    return true;
+  }
+
+  /** Forgets everything KanbanLight stored for this workspace and starts an empty board. Runs no Git. */
+  private async deleteAll(): Promise<boolean> {
+    if (this.midMerge()) return false;
+    const what = `the board (${contents(this.data)}), the activity log, the merge record and every other KanbanLight setting for this workspace`;
+    if (!(await this.confirm(`Delete all KanbanLight data? This deletes ${what}. Your Git branches and files are not touched. This cannot be undone.`, 'Delete all data'))) return false;
+    if (this.midMerge()) return false;
+    for (const key of this.deps.store.keys().filter((k) => k.startsWith(KEY_PREFIX))) await this.deps.store.update(key, undefined);
+    this.data = defaultBoard();
+    this.activity = { version: RECORD_VERSION, events: [] };
+    this.ui = { dismissed: true, stepsCollapsed: false }; // Asked for an empty board, so no sample cards.
+    await this.saveUi();
+    this.notice = { kind: 'ok', text: 'All KanbanLight data for this workspace was deleted.' };
+    return true; // Saves the new board.
   }
 
   private fail(text: string): false {
@@ -450,8 +754,12 @@ export class Board {
     return (this.deps.confirm ?? (async () => false))(text, button);
   }
 
+  private knownLabels(ids: readonly string[]): string[] {
+    return [...new Set(ids)].filter((id) => this.data.labels.some((l) => l.id === id));
+  }
+
   private freshId(): string {
-    const taken = new Set([...this.data.columns, ...this.data.cards].map((x) => x.id));
+    const taken = new Set([...this.data.columns, ...this.data.cards, ...this.data.labels].map((x) => x.id));
     let id = newId();
     while (taken.has(id)) id = newId();
     return id;
@@ -463,16 +771,13 @@ export class Board {
    */
   async branchFor(card: Card): Promise<string | null> {
     if (card.branch) return card.branch;
-    const base = branchNameFor(card.title);
-    if (!base) return null;
-    const taken = new Set(this.data.cards.flatMap((c) => (c !== card && c.branch ? [c.branch] : [])));
     const { dir } = this.deps;
-    let name = uniqueBranch(base, taken);
-    while (dir && (await branchExists(this.git, dir, name))) {
-      taken.add(name);
-      name = uniqueBranch(base, taken);
-    }
-    return name;
+    return freeBranch(card.title, this.takenBranches(dir ? await cardBranchNames(this.git, dir) : new Set()));
+  }
+
+  /** Branch names a card without a branch cannot get: those in the repo and those other cards own. */
+  private takenBranches(existing: ReadonlySet<string>): Set<string> {
+    return new Set([...existing, ...this.data.cards.flatMap((c) => (c.branch ? [c.branch] : []))]);
   }
 
   private place(card: Card, col: Column): void {
@@ -517,7 +822,8 @@ export class Board {
     if (card.columnId === col.id) return false;
     if (col.action === 'start') return this.start(card, col);
     if (col.action === 'review' && !(await this.onOwnBranch(card))) return false;
-    if (col.action === 'merge') return this.merge(card, col);
+    // A card with a pull request is merged on GitHub, never here.
+    if (col.action === 'merge') return card.pr ? this.followPr(card, col, card.pr) : this.merge(card, col);
     this.place(card, col);
     return true;
   }
@@ -594,17 +900,150 @@ export class Board {
     for (const f of (await changedFiles(this.git, dir)) ?? []) files.set(f.path, files.get(f.path) || f.index !== '?');
     const ahead = files.size === 0 && base ? ((await aheadBehind(this.git, dir, base, branch))?.ahead ?? null) : null;
     const shown = [...files].slice(0, MAX_FILES).map(([path, tracked]) => ({ path, tracked }));
-    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base };
+    return { cardId: card.id, title: card.title, branch, files: shown, total: files.size, ahead, base, github: await this.github(dir, card, branch) };
+  }
+
+  private plan(dir: string, branch: string): Promise<PushPlan | Refusal> {
+    return planPush(this.git, dir, branch, this.deps.parseRemote ?? parseRemote);
+  }
+
+  /** What the Review panel's GitHub buttons can do. */
+  private async github(dir: string, card: Card, branch: string): Promise<Review['github']> {
+    const plan = await this.plan(dir, branch);
+    const pr = card.pr ? null : await this.prProblem(dir, plan);
+    return { push: plan.ok ? null : plan.message, pr: pr?.message ?? null, link: card.pr };
+  }
+
+  /** Why no pull request can be opened, or null. Asks `gh` last, since that can be slow, and at most every 30 seconds. */
+  private async prProblem(dir: string, plan: PushPlan | Refusal): Promise<Refusal | null> {
+    if (!plan.ok) return plan;
+    if (plan.unpushed !== 0) return no('not-pushed', 'Push the branch first');
+    return this.ghState(dir);
+  }
+
+  private ghState(dir: string): Promise<Refusal | null> {
+    const now = this.now();
+    if (!this.ghAsked || now - this.ghAsked.at >= GH_CACHE_MS) this.ghAsked = { at: now, problem: ghProblem(this.git, dir) };
+    return this.ghAsked.problem;
+  }
+
+  /** The checks Commit, Push and Open PR start with: a review column, and the card's own branch checked out. */
+  private async inReview(card: Card): Promise<{ root: string; branch: string } | null> {
+    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') {
+      this.fail('Move the card to a review column first. Nothing was changed.');
+      return null;
+    }
+    const root = await this.onOwnBranch(card);
+    return root && card.branch ? { root, branch: card.branch } : null;
+  }
+
+  /** Runs the checks again after a question: the repository, or where `origin` points, may have changed meanwhile. */
+  private async stillAt(card: Card, before: PushPlan): Promise<PushPlan | null> {
+    const at = await this.inReview(card);
+    if (!at) return null;
+    const plan = await this.plan(at.root, at.branch);
+    if (plan.ok && plan.url === before.url && plan.slug === before.slug) return plan;
+    this.refused(card.title, plan.ok ? no('remote-changed', 'The remote origin changed while the question was open. Nothing was changed.') : plan);
+    return null;
+  }
+
+  /** Pushes the card's branch to GitHub after the user confirms where it goes. */
+  private async push(card: Card): Promise<boolean> {
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const plan = await this.plan(at.root, at.branch);
+    if (!plan.ok) return this.refused(card.title, plan);
+    const question = `Push ${at.branch} to GitHub?\n\nRemote: ${plan.url}\nBranch: ${at.branch}\nBase: ${plan.base}\n\nForce push is never used.`;
+    if (!(await this.confirm(question, 'Push'))) return false;
+    if (!(await this.stillAt(card, plan))) return false;
+    const r = await pushBranch(this.git, at.root, at.branch);
+    if (!r.ok) return this.refused(card.title, r);
+    this.log('pushed', { branch: at.branch, card: card.title });
+    this.notice = { kind: 'ok', text: `Pushed ${at.branch} to ${plan.url}.` };
+    return false;
+  }
+
+  /** Links the pull request the branch already has, or creates one after the user confirms. */
+  private async createPr(card: Card): Promise<boolean> {
+    if (card.pr) return this.fail('This card already has a pull request. Nothing was changed.');
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const { root, branch } = at;
+    const plan = await this.plan(root, branch);
+    if (!plan.ok) return this.refused(card.title, plan);
+    // Origin is asked before gh. A branch already known to be unpushed needs no network to say so.
+    const away = plan.unpushed === 0 ? await remoteProblem(this.git, root, branch, plan.base) : null;
+    const problem = away ?? (await this.prProblem(root, plan));
+    if (problem) return this.refused(card.title, problem);
+    const found = await findPr(this.git, root, plan.slug, branch);
+    if (!found.ok) return this.refused(card.title, found);
+    if (found.pr) {
+      card.pr = found.pr.url;
+      this.notice = { kind: 'ok', text: `${branch} already has a pull request (${found.pr.state.toLowerCase()}). It is now linked to the card.` };
+      return true;
+    }
+    const line = card.title.replace(/\s+/g, ' '); // A line break in the title must not add a line to the question.
+    const shown = line.length > 100 ? `${line.slice(0, 100)}…` : line;
+    const question = `Open a pull request on GitHub?\n\nRemote: ${plan.url}\nTitle: ${shown}\nFrom: ${branch}\nInto: ${plan.base}`;
+    if (!(await this.confirm(question, 'Open PR'))) return false;
+    const again = await this.stillAt(card, plan);
+    if (!again) return false;
+    const changed = (await this.prProblem(root, again)) ?? (await remoteProblem(this.git, root, branch, again.base));
+    if (changed) return this.refused(card.title, changed);
+    const r = await createPr(this.git, root, { slug: again.slug, base: again.base, branch, title: card.title, body: card.description });
+    if (!r.ok) return this.refused(card.title, r);
+    card.pr = r.url;
+    this.log('prOpened', { branch, card: card.title });
+    this.notice = { kind: 'ok', text: `Opened a pull request for ${branch}.` };
+    return true;
+  }
+
+  /** A card with a pull request reaches a merge column only once GitHub says it is merged. Changes nothing in Git. */
+  private async followPr(card: Card, col: Column, link: string): Promise<boolean> {
+    const root = await this.ready(card.title);
+    if (!root) return false;
+    const origin = await githubOrigin(this.git, root, this.deps.parseRemote ?? parseRemote);
+    if (!origin.ok) return this.refused(card.title, origin);
+    const problem = await this.ghState(root);
+    if (problem) return this.refused(card.title, problem);
+    if (!card.branch) return this.blocked(card.title, BLOCKED['no-branch'], 'This card has no branch, so its pull request cannot be checked. Nothing was changed.');
+    const found = await findPr(this.git, root, origin.slug, card.branch);
+    if (!found.ok) return this.refused(card.title, found);
+    if (found.pr?.url !== link) return this.blocked(card.title, 'pull request link does not match', "The saved pull request link does not match this branch's pull request");
+    switch (found.pr.state) {
+      case 'MERGED':
+        this.place(card, col);
+        this.notice = { kind: 'ok', text: `PR merged on GitHub. Run git pull on ${(await defaultBranch(this.git, root)) ?? 'main'} to update.` };
+        return true;
+      case 'OPEN':
+        this.blocked(card.title, 'pull request still open', 'The pull request is still open on GitHub');
+        this.notice = { kind: 'error', text: 'The pull request is still open on GitHub', openPr: card.id };
+        return false;
+      case 'CLOSED':
+        return this.blocked(card.title, 'pull request closed', 'The pull request was closed without being merged.');
+      default:
+        return this.blocked(card.title, BLOCKED['gh-error'], 'gh gave an answer that could not be read. Nothing was changed.');
+    }
+  }
+
+  /** Opens the card's pull request in the browser. Runs no Git. */
+  private async openPr(card: Card): Promise<boolean> {
+    if (!card.pr || !PR_URL.test(card.pr)) return this.fail('This card has no pull request.');
+    try {
+      await this.deps.openUrl?.(card.pr);
+    } catch {
+      this.fail('The pull request could not be opened.');
+    }
+    return false;
   }
 
   /** Commits the ticked files to the card's branch. The board itself does not change. */
   private async commit(card: Card, paths: string[], text: string): Promise<boolean> {
-    if (this.data.columns.find((c) => c.id === card.columnId)?.action !== 'review') return this.fail('Move the card to a review column first. Nothing was changed.');
-    const root = await this.onOwnBranch(card);
-    if (!root) return false;
-    const r = await commitPaths(this.git, root, paths, text);
+    const at = await this.inReview(card);
+    if (!at) return false;
+    const r = await commitPaths(this.git, at.root, paths, text);
     if (!r.ok) return this.refused(card.title, r);
-    this.log('committed', { branch: card.branch ?? '', card: card.title });
+    this.log('committed', { branch: at.branch, card: card.title });
     const count = new Set(paths).size;
     this.notice = { kind: 'ok', text: `Committed ${count === 1 ? '1 file' : `${count} files`} to ${card.branch}.` };
     return false;
@@ -658,7 +1097,7 @@ export class Board {
     // Saved before Git starts, so a window closed mid-merge still knows the card.
     let record: MergeRecord | null = null;
     const r = await mergeBranch(this.git, root, branch, async (head) => {
-      record = { version: SCHEMA_VERSION, cardId: card.id, columnId: col.id, branch, head, files: [] };
+      record = { version: RECORD_VERSION, cardId: card.id, columnId: col.id, branch, head, files: [] };
       await this.deps.store.update(MERGE_KEY, record);
     });
     if (r.ok) {

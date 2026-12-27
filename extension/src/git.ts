@@ -1,13 +1,14 @@
 // Git access for the board. No `vscode` import, so the tests run this exact code against real repos.
 // Every call goes through execFile with an argument array (never a shell), and only the exact argument
-// forms in `allowed` can run. Nothing here rebases, resets, cleans, stashes, fetches, pushes or forces.
+// forms in `allowed` can run. Nothing here rebases, resets, cleans, stashes, fetches or forces, and the only
+// push is one card branch to `origin`. The only other call that reaches `origin` asks which branches it has.
 // In an untrusted workspace `git` refuses every call, since repo configuration (hooks, fsmonitor,
 // core.* programs) can make even a read-only command run arbitrary programs. In a trusted one, hooks
-// run on commit and merge as they do in normal Git.
+// run on commit, merge and push as they do in normal Git.
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { CARD_BRANCH } from './model';
+import { BASE_BRANCHES, CARD_BRANCH } from './model';
 
 const BASE_REF = /^refs\/heads\/(main|master)$/;
 const STATUS_FILES = ['--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'];
@@ -55,7 +56,17 @@ export function allowed([command, ...a]: readonly string[]): boolean {
       return same(a, ...UNMERGED);
     case 'log':
       return a.length === 4 && same(a.slice(0, 3), ...LAST_COMMIT) && isCardRef(a[3]);
+    case 'push':
+      return a.length === 3 && same(a.slice(0, 2), '-u', 'origin') && CARD_BRANCH.test(a[2]);
+    case 'ls-remote':
+      return a.length === 4 && same(a.slice(0, 2), '--heads', 'origin') && CARD_BRANCH.test(a[2]) && (BASE_BRANCHES as readonly string[]).includes(a[3]);
+    case 'remote':
+      return same(a, 'get-url', 'origin') || same(a, 'get-url', '--push', '--all', 'origin');
     case 'rev-list': {
+      if (a.length === 2) {
+        const branch = a[1].slice(a[1].lastIndexOf('..refs/heads/') + 13);
+        return a[0] === '--count' && CARD_BRANCH.test(branch) && a[1] === `refs/remotes/origin/${branch}..refs/heads/${branch}`;
+      }
       if (a.length !== 3 || !same(a.slice(0, 2), '--count', '--left-right')) return false;
       const [base, branch, ...rest] = a[2].split('...');
       return rest.length === 0 && BASE_REF.test(base) && !!branch && isCardRef(branch);
@@ -84,18 +95,26 @@ export type Reason =
   | 'conflict'
   | 'markers'
   | 'timeout'
-  | 'git-error';
+  | 'git-error'
+  | 'no-remote'
+  | 'remote-changed'
+  | 'push-url'
+  | 'not-ahead'
+  | 'not-pushed'
+  | 'unreachable'
+  | 'no-remote-base'
+  | 'gh-missing'
+  | 'gh-signed-out'
+  | 'gh-error'
+  | 'pr-unknown';
 /** `message` is for the user; `reason` is what the activity record may keep. */
 export type Refusal = { ok: false; reason: Reason; message: string };
 export type StartResult = { ok: true; branch: string; created: boolean } | Refusal;
 
-const no = (reason: Reason, message: string): Refusal => ({ ok: false, reason, message });
+export const no = (reason: Reason, message: string): Refusal => ({ ok: false, reason, message });
 export const MERGING = no('merging', 'A merge is in progress. Finish or abort it first. Nothing was changed.');
 const DIRTY = no('dirty', 'You have uncommitted changes. Commit them first, then try again. Nothing was changed.');
 const NO_STATUS = no('git-error', 'Could not read git status. Nothing was changed.');
-
-/** Branches a new card branch may start from, in order of preference. */
-export const BASE_BRANCHES = ['main', 'master'] as const;
 
 /** Builds `kl/<slug>` from an untrusted title. Only [a-z0-9-] survive; returns null if nothing does. */
 export function branchNameFor(title: string): string | null {
@@ -111,7 +130,7 @@ export function branchNameFor(title: string): string | null {
 export interface GitRunner {
   path: string;
   trusted: () => boolean;
-  /** Time limit for commit and merge, which may run hooks and signing. 60 seconds unless a test sets it. */
+  /** Time limit for commit, merge and push, which may run hooks and signing. 60 seconds unless a test sets it. */
   slowMs?: number;
 }
 
@@ -123,40 +142,58 @@ export function gitAccess(dir: string | null, trusted: boolean): GitAccess {
   return trusted ? 'ok' : 'untrusted';
 }
 
-interface GitOut {
+export interface RunOut {
   code: number;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** The program is not installed. */
+  missing: boolean;
 }
 
-/** The only place Git is started. Exported so the tests can prove what it refuses. */
-export function git(runner: GitRunner, cwd: string, args: string[]): Promise<GitOut> {
-  if (gitAccess(cwd, runner.trusted()) !== 'ok') return Promise.reject(new Error('git does not run until this folder is trusted'));
-  if (!allowed(args)) return Promise.reject(new Error(`git ${args[0]} with these arguments is not allowed`));
-  const slow = args[0] === 'commit' || args[0] === 'merge';
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  // Hooks inherit this environment, so commit and merge get nothing that could change how a hook behaves.
-  if (slow) Object.assign(env, { GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
-  // Literal pathspecs: a file named `*.txt` or `:/` means that file only, never a pattern.
-  else Object.assign(env, { LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '1' });
-  const timeout = slow ? (runner.slowMs ?? 60_000) : 10_000;
+/** Runs one program without a shell. Only `git` below and `gh` in github.ts call it, after their allowlists. */
+export function run(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }): Promise<RunOut> {
   return new Promise((resolve) => {
     try {
-      execFile(runner.path, ['--no-optional-locks', ...args], { cwd, env, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      execFile(file, args, { ...options, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
         const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr), timedOut: !!err?.killed && err.signal === 'SIGTERM' && err.code === null });
+        const timedOut = !!err?.killed && err.signal === 'SIGTERM' && err.code === null;
+        resolve({ code, stdout: String(stdout), stderr: String(stderr), timedOut, missing: (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' });
       });
     } catch (e) {
-      resolve({ code: -1, stdout: '', stderr: String(e), timedOut: false }); // Such as an argument list too long for the system.
+      resolve({ code: -1, stdout: '', stderr: String(e), timedOut: false, missing: false }); // Such as an argument list too long for the system.
     }
   });
 }
 
+/** The only place Git is started. Exported so the tests can prove what it refuses. */
+export function git(runner: GitRunner, cwd: string, args: string[]): Promise<RunOut> {
+  if (gitAccess(cwd, runner.trusted()) !== 'ok') return Promise.reject(new Error('git does not run until this folder is trusted'));
+  if (!allowed(args)) return Promise.reject(new Error(`git ${args[0]} with these arguments is not allowed`));
+  const slow = ['commit', 'merge', 'push'].includes(args[0]);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  // Hooks inherit this environment, so commit, merge and push get nothing that could change how a hook behaves.
+  if (slow) Object.assign(env, { GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
+  // Literal pathspecs: a file named `*.txt` or `:/` means that file only, never a pattern.
+  else Object.assign(env, { LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '1' });
+  const timeout = slow ? (runner.slowMs ?? 60_000) : args[0] === 'ls-remote' ? 30_000 : 10_000;
+  return run(runner.path, ['--no-optional-locks', ...args], { cwd, env, timeout });
+}
+
+/** Removes the user name, password or token from every URL in a text. */
+export function stripCredentials(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1');
+}
+
+/** What a failed command said, short and without credentials. */
+export function errorText(r: RunOut): string {
+  return stripCredentials(r.stderr.trim() || r.stdout.trim()).slice(0, 300);
+}
+
 /** A Git command that ran and did not succeed, in plain words. Never retried. */
-function failed(command: string, r: GitOut): Refusal {
+function failed(command: string, r: RunOut): Refusal {
   if (r.timedOut) return no('timeout', `git ${command} took too long and was stopped. Check the repository before you try again.`);
-  return no('git-error', `git ${command} failed: ${(r.stderr.trim() || r.stdout.trim()).slice(0, 200)}`);
+  return no('git-error', `git ${command} failed: ${errorText(r)}`);
 }
 
 export async function isRepo(runner: GitRunner, dir: string): Promise<boolean> {
@@ -316,11 +353,20 @@ export interface CardBranch {
   at: number;
 }
 
+async function cardRefs(runner: GitRunner, dir: string): Promise<string[]> {
+  const refs = (await git(runner, dir, ['show-ref', '--heads'])).stdout.split('\n').map((l) => l.slice(l.indexOf(' ') + 1));
+  return refs.filter(isCardRef);
+}
+
+/** The names of every local kl/ card branch. */
+export async function cardBranchNames(runner: GitRunner, dir: string): Promise<Set<string>> {
+  return new Set((await cardRefs(runner, dir)).map((r) => r.slice(11)));
+}
+
 /** Every local kl/ card branch with its last commit. */
 export async function cardBranches(runner: GitRunner, dir: string): Promise<CardBranch[]> {
-  const refs = (await git(runner, dir, ['show-ref', '--heads'])).stdout.split('\n').map((l) => l.slice(l.indexOf(' ') + 1));
   const out: CardBranch[] = [];
-  for (const ref of refs.filter(isCardRef)) {
+  for (const ref of await cardRefs(runner, dir)) {
     const [time, subject = ''] = (await git(runner, dir, ['log', ...LAST_COMMIT, ref])).stdout.trim().split('\0');
     out.push({ name: ref.slice(11), subject, at: Number(time) * 1000 });
   }
@@ -445,4 +491,61 @@ export async function deleteBranch(runner: GitRunner, dir: string, branch: strin
   if (!count || count.ahead > 0) return no('not-merged', `${branch} is not merged into ${base}. Nothing was changed.`);
   const r = await git(runner, dir, ['branch', '-d', branch]);
   return r.code === 0 ? { ok: true } : failed('branch -d', r);
+}
+
+/** Where a card branch would be pushed. `url` has no credentials in it and is safe to show. */
+export interface PushPlan {
+  ok: true;
+  url: string;
+  /** `owner/repo` on GitHub. */
+  slug: string;
+  base: string;
+  /** Commits `origin` does not have yet, as far as this repository knows. Null when the branch was never pushed. */
+  unpushed: number | null;
+}
+
+/** `origin` when it is a GitHub repository. Reads only this repository's settings. */
+export async function githubOrigin(runner: GitRunner, dir: string, parse: (url: string) => string | null): Promise<{ ok: true; url: string; slug: string } | Refusal> {
+  const origin = await git(runner, dir, ['remote', 'get-url', 'origin']);
+  const url = origin.stdout.trim();
+  const slug = origin.code === 0 ? parse(url) : null;
+  return slug ? { ok: true, url, slug } : no('no-remote', 'This repository has no GitHub remote named origin');
+}
+
+/** Whether `branch` can be pushed to GitHub, and where to. Reads only, and only from this repository. */
+export async function planPush(runner: GitRunner, dir: string, branch: string, parse: (url: string) => string | null): Promise<PushPlan | Refusal> {
+  const origin = await githubOrigin(runner, dir, parse);
+  if (!origin.ok) return origin;
+  const { slug } = origin;
+  const shown = stripCredentials(origin.url);
+  // `pushurl` and `pushInsteadOf` can send a push to other places than the URL the user is asked about.
+  const targets = await git(runner, dir, ['remote', 'get-url', '--push', '--all', 'origin']);
+  if (targets.code !== 0 || !targets.stdout.trim().split(/\r?\n/).every((t) => stripCredentials(t.trim()) === shown)) {
+    return no('push-url', 'Git is set to push origin to a different URL (pushurl or pushInsteadOf)');
+  }
+  const base = await defaultBranch(runner, dir);
+  if (!base) return no('no-base', 'This repository has no main or master branch');
+  if (!((await aheadBehind(runner, dir, base, branch))?.ahead ?? 0)) return no('not-ahead', `No commits ahead of ${base}`);
+  const r = await git(runner, dir, ['rev-list', '--count', `refs/remotes/origin/${branch}..refs/heads/${branch}`]);
+  return { ok: true, url: shown, slug, base, unpushed: r.code === 0 ? Number(r.stdout) : null };
+}
+
+/** Why `origin` is not ready for a pull request from `branch` into `base`, or null. Asks the remote; changes nothing. */
+export async function remoteProblem(runner: GitRunner, dir: string, branch: string, base: string): Promise<Refusal | null> {
+  const r = await git(runner, dir, ['ls-remote', '--heads', 'origin', branch, base]);
+  if (r.code !== 0) {
+    const said = errorText(r);
+    return no('unreachable', said ? `Could not reach origin: ${said}` : 'Could not reach origin');
+  }
+  // Exact names only: ls-remote patterns also match tails, such as refs/heads/foo/main.
+  const refs = new Set(r.stdout.split('\n').map((l) => l.split('\t')[1]));
+  if (!refs.has(`refs/heads/${branch}`)) return no('not-pushed', 'Push the branch first');
+  return refs.has(`refs/heads/${base}`) ? null : no('no-remote-base', `${base} isn't on GitHub yet: push it first`);
+}
+
+/** Pushes one local card branch to `origin`. Never forced: Git refuses when the remote branch has other commits. */
+export async function pushBranch(runner: GitRunner, dir: string, branch: string): Promise<Done> {
+  if (!CARD_BRANCH.test(branch) || !(await branchExists(runner, dir, branch))) return no('no-branch', `The branch ${branch} does not exist. Nothing was pushed.`);
+  const r = await git(runner, dir, ['push', '-u', 'origin', branch]);
+  return r.code === 0 ? { ok: true } : failed('push', r);
 }

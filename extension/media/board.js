@@ -14,7 +14,7 @@
   const dialog = document.getElementById('dialog');
   const rail = document.getElementById('rail');
   const railButtons = Array.from(rail.querySelectorAll('button'));
-  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity') };
+  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity'), settings: document.getElementById('settings') };
   const branchesBody = document.getElementById('branches-body');
   const activityBody = document.getElementById('activity-body');
   const overviewBody = document.getElementById('overview-body');
@@ -26,6 +26,27 @@
   const reviewFiles = document.getElementById('review-files');
   const reviewForm = document.getElementById('review-form');
   const reviewMessage = document.getElementById('review-message');
+  const pushButton = document.getElementById('review-push');
+  const pushWhy = document.getElementById('review-push-why');
+  const prButton = document.getElementById('review-pr');
+  const prWhy = document.getElementById('review-pr-why');
+  const stepsEl = document.getElementById('steps');
+  const stepsToggle = document.getElementById('steps-toggle');
+  const sampleEl = document.getElementById('sample');
+  // One path per column action, drawn on a 16 by 16 grid.
+  const ICONS = {
+    none: 'M3 8h10',
+    start: 'M5 5v6M5 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2M11 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M11 5c0 3-6 2-6 5',
+    review: 'M3 8l3 3l7-7',
+    merge: 'M5 5v6M5 3a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2M5 5c0 3 2 4 5 4M11 8a1 1 0 1 0 0 2a1 1 0 1 0 0-2',
+  };
+  let dragging = null; // The card being dragged, for the drop hints.
+  const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'];
+  const labelsBody = document.getElementById('labels-body');
+  const filters = { text: document.getElementById('filter-text'), label: document.getElementById('filter-label'), due: document.getElementById('filter-due'), branch: document.getElementById('filter-branch') };
+  const filterCount = document.getElementById('filter-count');
+  let last = null; // The latest state, so a filter change can redraw without asking the host.
+  let picker = null; // The label picker of the open card dialog.
   const ticks = new Map(); // Path -> ticked, only for boxes the user changed.
   let reviewCard = null; // Card id the ticks and the typed message belong to.
   let reviewShown = ''; // The file list on screen, so an unrelated refresh does not rebuild it.
@@ -40,6 +61,18 @@
     if (cls) e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  }
+
+  /** The icon of a column action. The words beside it say the same, so it is hidden from screen readers. */
+  function icon(action) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'icon ' + action);
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', ICONS[action]);
+    svg.append(path);
+    return svg;
   }
 
   function button(text, onClick, hint) {
@@ -61,20 +94,23 @@
     vscode.postMessage(msg);
   }
 
-  /** fields: [{key, label, kind: 'input'|'area'|'select', max, value}]; actions: [[label, fn(values) -> false keeps it open]]. */
-  function openDialog(heading, fields, actions) {
+  /** fields: [{key, label, kind: 'input'|'area'|'select'|'date', max, value}]; actions: [[label, fn(values) -> false keeps it open]]. */
+  function openDialog(heading, fields, actions, extra) {
+    picker = null;
     dialog.replaceChildren(el('h3', '', heading));
     const inputs = {};
     for (const f of fields) {
       const label = el('label', '', f.label);
       const input = el(f.kind === 'area' ? 'textarea' : f.kind === 'select' ? 'select' : 'input');
       if (f.kind === 'select') for (const [v, t] of ACTIONS) input.append(Object.assign(el('option', '', t), { value: v }));
+      else if (f.kind === 'date') input.type = 'date';
       else input.maxLength = f.max;
       input.value = f.value;
       label.append(input);
       dialog.append(label);
       inputs[f.key] = input;
     }
+    if (extra) dialog.append(extra);
     const row = el('div', 'buttons');
     for (const [text, fn] of actions) {
       row.append(
@@ -95,21 +131,137 @@
     return v.trim() !== '';
   }
 
+  /** "PR #12" for a pull request link. */
+  function prName(url) {
+    return 'PR #' + url.slice(url.lastIndexOf('/') + 1);
+  }
+
+  function chip(label) {
+    return el('span', 'chip ' + label.color, label.name);
+  }
+
+  /** Ticks for the board's labels, and a small form that makes a new one. */
+  function labelPicker(chosen) {
+    const box = el('fieldset', 'labels');
+    const list = el('div', 'label-list');
+    const name = el('input');
+    name.maxLength = 20;
+    name.setAttribute('aria-label', 'New label name');
+    name.placeholder = 'New label';
+    const colorSelect = el('select');
+    colorSelect.setAttribute('aria-label', 'New label colour');
+    for (const c of COLORS) colorSelect.append(Object.assign(el('option', '', c), { value: c }));
+    const error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    const selected = new Set(chosen);
+    const limit = () => {
+      for (const b of list.querySelectorAll('input')) b.disabled = !b.checked && selected.size >= 5;
+    };
+    const p = {
+      pending: null,
+      value: () => Array.from(selected),
+      update(labels) {
+        list.replaceChildren(
+          ...labels.map((l) => {
+            const row = el('label');
+            const tick = el('input');
+            tick.type = 'checkbox';
+            tick.value = l.id;
+            tick.checked = selected.has(l.id);
+            tick.addEventListener('change', () => {
+              if (tick.checked) selected.add(l.id);
+              else selected.delete(l.id);
+              limit();
+            });
+            row.append(tick, chip(l));
+            return row;
+          }),
+        );
+        limit();
+      },
+      /** After the host answered an Add: tick the new label, or say why there is none. */
+      answer(state) {
+        const made = state.labels.find((l) => l.name.toLowerCase() === p.pending.toLowerCase() && !p.before.has(l.id));
+        p.pending = null;
+        if (made) {
+          if (selected.size < 5) selected.add(made.id);
+          name.value = '';
+        }
+        error.textContent = !made && state.notice ? state.notice.text : '';
+      },
+    };
+    const add = button('Add label', () => {
+      if (!filled(name.value)) return name.focus();
+      const before = new Set((last ? last.labels : []).map((l) => l.id));
+      if (send({ type: 'addLabel', name: name.value, color: colorSelect.value }) === false) return;
+      p.pending = name.value.trim();
+      p.before = before;
+    });
+    const form = el('div', 'new-label');
+    form.append(name, colorSelect, add);
+    box.append(el('legend', '', 'Labels (at most 5)'), list, form, error);
+    p.node = box;
+    p.update(last ? last.labels : []);
+    return p;
+  }
+
   function cardDialog(card, columnId) {
     const fields = [
       { key: 'title', label: 'Title', kind: 'input', max: 200, value: card ? card.title : '' },
       { key: 'description', label: 'Description (optional)', kind: 'area', max: 20000, value: card ? card.description : '' },
+      { key: 'due', label: 'Due date (optional)', kind: 'date', value: card && card.due ? card.due : '' },
     ];
+    const p = labelPicker(card ? card.labels : []);
+    const values = (v) => ({ title: v.title, description: v.description, labels: p.value(), due: v.due || null });
     if (!card) {
-      openDialog('New card', fields, [
-        ['Add', (v) => filled(v.title) && send({ type: 'addCard', columnId, title: v.title, description: v.description })],
-      ]);
+      openDialog('New card', fields, [['Add', (v) => filled(v.title) && send({ type: 'addCard', columnId, ...values(v) })]], p.node);
+    } else {
+      openDialog(
+        'Card',
+        fields,
+        [
+          ['Save', (v) => filled(v.title) && send({ type: 'editCard', cardId: card.id, ...values(v) })],
+          ['Delete…', () => send({ type: 'deleteCard', cardId: card.id })],
+        ],
+        p.node,
+      );
+    }
+    picker = p;
+  }
+
+  /** The Settings page's label list. */
+  function renderLabels(labels) {
+    if (labels.length === 0) {
+      labelsBody.replaceChildren(el('p', 'muted', 'No labels yet. Make one in a card.'));
       return;
     }
-    openDialog('Card', fields, [
-      ['Save', (v) => filled(v.title) && send({ type: 'editCard', cardId: card.id, title: v.title, description: v.description })],
-      ['Delete…', () => send({ type: 'deleteCard', cardId: card.id })],
-    ]);
+    const list = el('ul', 'label-rows');
+    for (const l of labels) {
+      const li = el('li');
+      const del = button('Delete', () => send({ type: 'deleteLabel', labelId: l.id }));
+      del.setAttribute('aria-label', 'Delete label ' + l.name);
+      li.append(chip(l), del);
+      list.append(li);
+    }
+    labelsBody.replaceChildren(list);
+  }
+
+  function renderLabelFilter(labels) {
+    const chosen = filters.label.value;
+    filters.label.replaceChildren(
+      Object.assign(el('option', '', 'Any label'), { value: '' }),
+      ...labels.map((l) => Object.assign(el('option', '', l.name), { value: l.id })),
+    );
+    filters.label.value = labels.some((l) => l.id === chosen) ? chosen : '';
+  }
+
+  function matches(card) {
+    const text = filters.text.value.trim().toLowerCase();
+    if (text && ![card.title, card.description, card.branch || ''].some((v) => v.toLowerCase().includes(text))) return false;
+    if (filters.label.value && !card.labels.includes(filters.label.value)) return false;
+    if (filters.due.value === 'overdue' && !card.overdue) return false;
+    if (filters.due.value === 'week' && !card.thisWeek) return false;
+    return !filters.branch.value || card.branchState === filters.branch.value;
   }
 
   function columnDialog(col) {
@@ -194,10 +346,61 @@
     return trigger;
   }
 
+  /** What dropping `card` on a column would do. */
+  function dropHint(card, col, base) {
+    if (col.action === 'start') return card.startBranch === null ? col.actionText : 'Drop to start ' + card.startBranch;
+    if (col.action === 'review') return 'Drop to review changes';
+    if (col.action === 'merge') return card.pr ? 'Drop to check the pull request' : 'Drop to merge into ' + (base || 'main');
+    return 'No Git action';
+  }
+
+  function renderSteps(state) {
+    stepsEl.hidden = state.stepsCollapsed;
+    stepsToggle.setAttribute('aria-expanded', String(!state.stepsCollapsed));
+    stepsEl.replaceChildren(
+      ...[['start', 'In Progress', 'branch'], ['review', 'Review', 'commit'], ['merge', 'Done', 'merge']].map(([action, name, result], i) => {
+        const col = state.columns.find((c) => c.action === action);
+        const li = el('li');
+        li.append(icon(action), el('span', '', i + 1 + ' ' + (col ? col.name : name) + ' = ' + result));
+        return li;
+      }),
+    );
+    sampleEl.hidden = !state.cards.some((c) => c.sample);
+  }
+
+  /** Overview: every card branch against the default branch, the stale ones, and the cards with a pull request link. */
+  function overviewLists(state) {
+    const parts = [];
+    const add = (heading, items, none) => {
+      parts.push(el('h2', '', heading));
+      if (items.length === 0) return parts.push(el('p', 'muted', none));
+      const list = el('ul', 'events');
+      for (const [text, end] of items) {
+        const li = el('li');
+        li.append(el('span', 'what', text), typeof end === 'string' ? el('span', 'when', end) : end);
+        list.append(li);
+      }
+      parts.push(list);
+    };
+    const data = state.branches;
+    const rows = data ? data.rows : [];
+    const missing = data ? null : state.noBranch === null ? 'Loading…' : state.noBranch;
+    add('Branches', rows.map((b) => [b.name, compared(b, data.base)]), missing || 'No kl/ branches yet.');
+    add('Stale branches', rows.filter((b) => b.stale).map((b) => [b.name, 'last commit ' + b.when]), missing || 'None. A branch is stale when it is not merged and its last commit is older than 14 days.');
+    const linked = state.cards.filter((c) => c.pr);
+    add('Cards with a PR link', linked.map((c) => [c.title, button('PR link #' + c.pr.slice(c.pr.lastIndexOf('/') + 1), () => send({ type: 'openPr', cardId: c.id }), c.pr)]), 'None.');
+    return parts;
+  }
+
+  function compared(b, base) {
+    return b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
+  }
+
   function renderOverview(state) {
     const o = state.overview;
     const parts = [];
-    if (state.cards.length === 0) {
+    const samples = state.cards.some((c) => c.sample);
+    if (state.cards.length === 0 || samples) {
       const empty = el('div', 'empty');
       const open = button('Open Board', () => {
         show('board', true);
@@ -205,7 +408,7 @@
       });
       const start = state.columns.find((c) => c.action === 'start');
       const eg = start ? ', such as ' + start.name : '';
-      empty.append(el('p', '', 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
+      empty.append(el('p', '', samples ? 'Sample cards are waiting in Board. Each title says what to do.' : 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
       parts.push(empty);
     }
     const facts = el('dl', 'facts');
@@ -222,7 +425,7 @@
       tr.append(el('td', '', row.column), el('td', 'num', String(row.count)));
       table.tBodies[0].append(tr);
     }
-    parts.push(table, el('h2', '', 'Recent activity'));
+    parts.push(table, ...overviewLists(state), el('h2', '', 'Recent activity'));
     if (o.recent.length === 0) parts.push(el('p', 'muted', 'Nothing recorded yet.'));
     else {
       const list = el('ol', 'events');
@@ -250,11 +453,10 @@
     for (const b of data.rows) {
       const li = el('li');
       const info = el('div');
-      const counts = b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + data.base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
       info.append(
         el('code', '', b.name),
         el('div', '', b.card === null ? 'no card' : b.card),
-        el('div', 'muted', counts),
+        el('div', 'muted', compared(b, data.base)),
         el('div', 'muted', b.subject + ' · ' + b.when),
       );
       const actions = el('div', 'branch-actions');
@@ -319,6 +521,12 @@
     const more = r.total > r.files.length ? ' Showing the first ' + r.files.length + ' of ' + r.total + '.' : '';
     reviewInfo.textContent = none ? 'No changes to commit.' + ahead : 'Tick the files to commit to ' + r.branch + '.' + more;
     reviewForm.hidden = none;
+    pushButton.disabled = r.github.push !== null;
+    pushWhy.textContent = r.github.push || '';
+    prButton.disabled = r.github.pr !== null;
+    prButton.textContent = r.github.link ? prName(r.github.link) : 'Open PR…';
+    prButton.dataset.linked = r.github.link ? 'yes' : '';
+    prWhy.textContent = r.github.pr || '';
     const shown = JSON.stringify(r.files);
     if (shown === reviewShown) return;
     reviewShown = shown;
@@ -349,13 +557,28 @@
     renderActivity(state.activity);
     renderMerge(state.merge);
     renderReview(state);
-    openMenu = null; // The board is rebuilt below, menu and all.
+    last = state;
+    if (picker) {
+      if (picker.pending !== null && !state.busy) picker.answer(state);
+      picker.update(state.labels);
+    }
+    renderLabels(state.labels);
+    renderLabelFilter(state.labels);
+    renderSteps(state);
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
     noticeEl.hidden = !state.notice;
     if (state.notice) {
       noticeEl.textContent = state.notice.text;
       noticeEl.className = state.notice.kind;
+      const cardId = state.notice.openPr;
+      if (cardId) noticeEl.append(button('Open PR page', () => send({ type: 'openPr', cardId: cardId })));
     }
+    renderBoard(state);
+  }
+
+  function renderBoard(state) {
+    openMenu = null; // The board is rebuilt below, menu and all.
+    filterCount.textContent = 'Showing ' + state.cards.filter(matches).length + ' of ' + state.cards.length;
     board.replaceChildren();
     state.columns.forEach((colData, i) => {
       const id = colData.id;
@@ -364,27 +587,56 @@
       const tools = el('div', 'tools');
       tools.append(columnMenu(colData, i, state.columns.length, tools));
       head.append(el('h2', '', colData.name), tools);
-      col.append(head, el('p', 'action', colData.actionText));
-      for (const card of state.cards.filter((c) => c.columnId === id)) {
+      const line = el('p', 'action');
+      const lineText = el('span', '', colData.actionText);
+      line.append(icon(colData.action), lineText);
+      const hint = (on) => {
+        col.classList.toggle('drop', on);
+        lineText.textContent = on ? dropHint(dragging, colData, state.base) : colData.actionText;
+      };
+      col.append(head, line);
+      for (const card of state.cards.filter((c) => c.columnId === id && matches(c))) {
         const active = card.branch !== null && card.branch === state.currentBranch;
         const c = el('article', active ? 'card active' : 'card');
         c.draggable = true;
         c.tabIndex = 0;
         c.append(el('div', 'title', card.title), el('code', 'branch', card.branch || 'No branch yet'));
+        const chosen = state.labels.filter((l) => card.labels.includes(l.id));
+        if (chosen.length) {
+          const chips = el('div', 'chips');
+          chips.append(...chosen.map(chip));
+          c.append(chips);
+        }
+        if (card.due) c.append(el('div', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
+        if (card.pr) {
+          const pr = button(prName(card.pr), () => send({ type: 'openPr', cardId: card.id }), card.pr);
+          pr.classList.add('pr');
+          c.append(pr);
+        }
         if (active) c.append(el('div', 'here', 'Current branch'));
-        c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', card.id));
+        c.addEventListener('dragstart', (e) => {
+          e.dataTransfer.setData('text/plain', card.id);
+          dragging = card;
+        });
+        c.addEventListener('dragend', () => (dragging = null));
         c.addEventListener('click', () => cardDialog(card));
         c.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') cardDialog(card);
+          if (e.key === 'Enter' && e.target === c) cardDialog(card); // Not for a button inside the card.
         });
         col.append(c);
       }
       col.append(button('Add card', () => cardDialog(null, id)));
       col.addEventListener('dragover', (e) => {
-        if (!waiting) e.preventDefault();
+        if (waiting) return;
+        e.preventDefault();
+        if (dragging && dragging.columnId !== id) hint(true);
+      });
+      col.addEventListener('dragleave', (e) => {
+        if (!col.contains(e.relatedTarget)) hint(false);
       });
       col.addEventListener('drop', (e) => {
         e.preventDefault();
+        hint(false);
         const cardId = e.dataTransfer.getData('text/plain');
         if (cardId) send({ type: 'move', cardId: cardId, columnId: id });
       });
@@ -407,8 +659,23 @@
     e.preventDefault();
     railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
   });
+  pushButton.addEventListener('click', () => send({ type: 'push', cardId: reviewCard }));
+  prButton.addEventListener('click', () => send({ type: prButton.dataset.linked ? 'openPr' : 'createPr', cardId: reviewCard }));
   document.getElementById('merge-finish').addEventListener('click', () => send({ type: 'finishMerge' }));
   document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
+  for (const f of Object.values(filters)) {
+    f.addEventListener('input', () => {
+      if (last) renderBoard(last);
+    });
+  }
+  document.getElementById('filter-clear').addEventListener('click', () => {
+    for (const f of Object.values(filters)) f.value = '';
+    if (last) renderBoard(last);
+  });
+  for (const [id, type] of [['sample-dismiss', 'dismissSample'], ['restore-sample', 'restoreSample'], ['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
+    document.getElementById(id).addEventListener('click', () => send({ type }));
+  }
+  stepsToggle.addEventListener('click', () => vscode.postMessage({ type: 'steps', collapsed: !stepsEl.hidden })); // Not a board change, so not send().
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();
@@ -417,6 +684,7 @@
   });
   document.addEventListener('click', () => closeMenu(false));
   dialog.addEventListener('close', () => {
+    picker = null;
     if (!waiting) refocus = null; // Cancelled: no render follows. Save sets waiting first.
   });
 

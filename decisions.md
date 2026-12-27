@@ -4,6 +4,95 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-27: A card with a pull request is merged on GitHub, never locally
+- **Decision:** moving a card that has a PR link into a merge column runs no local merge. `gh pr view` must return the saved link: a merged pull request moves the card, an open or closed one does not. Cards without a PR link merge locally as before. Unsaved files in the repository block the move, as they block every other Git action.
+- **Why:** `main` is protected, so a local merge into `main` could not be pushed. The pull request on GitHub is the merge.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: Open PR asks origin which branches it has
+- **Decision:** the Git allowlist gains `ls-remote --heads origin <kl/ branch> <main or master>`. It runs before the Open PR question and again after it. A missing branch, a missing base or an unreachable origin stops before `gh pr create`.
+- **Why:** the local remote-tracking refs can be out of date, and GitHub needs both branches to open a pull request.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: A fresh board opens on Board
+- **Decision:** with no stored section the page is Board. A stored section is kept. This replaces "the Overview is the default page" in the 2026-12-24 entry.
+- **Why:** the sample cards and steps that explain the board are on the Board page.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: The test-repo script pushes main itself
+- **Decision:** with `--remote`, and only then, the script runs `git push -u origin main` to the remote it just set. It is never forced and never prompts for a password. A failed push keeps the repo and exits non-zero. This is the script's one network call.
+- **Why:** a pull request needs `main` on GitHub, and pushing it was a step done by hand.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-24: The board explains itself with sample cards, a steps strip and drop hints
+- **Decision:** a first open seeds three sample cards in To Do whose titles say what to do. The Board page has a three-step strip, an icon and colour per column action, and a hint on the column under a dragged card. The Overview lists branches, stale branches and cards with a PR link, with no charts.
+- `kanbanlight.ui` holds whether the samples were dismissed and whether the steps are collapsed. It is validated and never exported. "Delete all data" resets it with the samples dismissed.
+- Choices made where the request left them open:
+  - Editing a sample card makes it a normal card, so removing the samples never loses what someone typed.
+  - Only the first merge collapses the steps; opened again with "?", they stay open. A board that had merged before the strip existed starts collapsed.
+  - While sample cards are on the board, the Overview points to the Board page, since a first open lands on the Overview.
+  - The strip uses the names of the board's own columns, falling back to In Progress, Review and Done.
+  - A card's own column shows no hint, because a drop there does nothing.
+  - A start column shows its usual line instead of a branch name when Git cannot run or the title gives no name.
+  - The Overview keeps the current branch, the counts and recent activity it already had. It reads commit dates through the `log` form already allowed, so the Git allowlist does not change.
+- **Why:** the first test with a new person took 4 minutes because everything had to be read, and the steps were in another tab.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** the Overview is the default page, so opening the board now runs two Git reads per card branch.
+- **Source:** made-now.
+
+### 2026-12-23: The board can push a card branch and open a pull request, on github.com only
+- **Decision:** the Git allowlist gains `push -u origin <kl/ branch>`, `remote get-url origin`, `remote get-url --push --all origin` and `rev-list --count refs/remotes/origin/<branch>..refs/heads/<branch>`. A second allowlist in `extension/src/github.ts` covers `gh auth status`, `gh pr view` and `gh pr create`, each in one exact form. Force, delete, refspecs with `+` or `:`, every other flag and every other remote are refused.
+- `--repo` is always the owner and repository parsed from `origin`, so the pull request goes where the question said. Only github.com remotes count; anything else, GitHub Enterprise included, is "no GitHub remote".
+- Push and Open PR ask first. After the answer every check runs again, and a remote that changed meanwhile is refused.
+- Push and Open PR are refused when any push URL of `origin` differs from the URL in the question (`pushurl`, `pushInsteadOf`, or several push URLs). Credentials are ignored in the comparison.
+- Choices made where the request left them open:
+  - `gh` runs in the home folder with `GH_HOST=github.com`, so neither the open folder nor another configured host can redirect it.
+  - An https remote with credentials in it is accepted; the credentials are removed before anything is shown.
+  - Only GitHub's "no pull requests found" answer leads to creating one. Any other `gh pr view` failure stops.
+  - A pull request that is closed or merged also counts as existing. The notice says its state.
+  - Unsaved files in the repository block push and Open PR, as they block every other Git action.
+  - `gh` is asked only once the branch is pushed, so its reasons show after "Push the branch first".
+- **Why:** pushing is the first action that leaves the computer. Exact argument forms and a question that names the destination keep it to one branch and one place. Using the user's own `gh` means the extension never handles a token.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** someone who fetches over https and pushes over ssh cannot push from the board, even when both URLs are the same repository.
+- **Source:** made-now.
+
+### 2026-12-23: Labels and due dates on cards; the page filters, the host works out each card's state
+- **Decision:** labels are made in the card dialog, named uniquely ignoring case, and coloured by one of eight names. Cards carry label ids and an optional due date. On every refresh the host marks each card overdue, due this week and its branch state; the page only filters. Filters are not stored.
+- Merged means the branch exists, has nothing the default branch lacks, and the card is in a column that merges. When Git cannot be asked, a card with a branch is "unknown" and matches only "Any branch state".
+- A card in the last column is never overdue, but still counts as due this week.
+- The page's jsdom test sits in the root `test/` folder, because jsdom is a dependency of the root package and the extension adds none. The root `npm test` runs it.
+- **Why:** colour names keep hex values and styles out of stored and imported data. Working out dates and branch state in the host uses one injected clock and the Git allowlist, so tests are deterministic.
+- **Alternatives considered:** adding jsdom to the extension, which is a new dependency.
+- **Tradeoff accepted:** the extension's own `npm test` does not run the page test.
+- **Source:** made-now.
+
+### 2026-12-22: Board schema 2 holds every Phase 2 field, and boards can be exported, imported and deleted
+- **Decision:** the board schema goes from 1 to 2 once, with every Phase 2 field added now and empty by default: labels on the board, and labels, due date, pull request link and sample flag on each card. `migrate` in `extension/src/model.ts` upgrades a version 1 board on load and on import. A board from a newer schema is refused.
+- Card descriptions already existed with a limit of 20,000 characters, so that limit stays.
+- The activity log and the merge record get a version of their own, still 1. They shared the board's number, so raising it would have discarded every saved activity log.
+- Export holds the board only: no activity and no merge record. Import and "Delete all data" ask first, run no Git, and are refused during a merge. They know about a merge from the last refresh, or from the stored merge record when the folder is not trusted.
+- The export dialog starts in the home folder, so a board does not land in the repository by default.
+- **Why:** one schema change means the labels, pull request and sample board work needs no further migration. Export, import and delete put users in control of data that otherwise lives only in VS Code's storage.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** recorded at the time.
+
+### 2026-12-22: Stranger test 1 took 4 minutes, so Phase 2 makes the board visual
+- **Decision:** the first test of Phase 1 with a new person missed the target: they found it good but took 4 minutes, against a target of 2. Phase 2 makes the board visual and puts the steps on the Board page. The test is run again after Phase 2 with a new person, with the same 2-minute target.
+- **Why:** the board was not visual enough, so the person had to read everything, and the steps and features were in another tab with no tutorial.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** recorded at the time.
+
 ### 2026-12-22: The Git layer can commit and merge, and the board runs the card-to-merge loop
 - **Decision:** the extension may also run `add`, `commit`, `merge`, `diff`, `log`, `rev-list`, `branch -d` and `merge --abort`. The allowlist checks the exact arguments of every command, not only the subcommand.
 - Hooks: repository hooks run on commit and merge as they do in normal Git. That is acceptable only because the trust gate already blocks untrusted folders. Commit and merge get 60 seconds; a timeout is reported and never retried.

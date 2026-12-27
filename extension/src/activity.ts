@@ -1,6 +1,6 @@
 // The activity record: what happened on the board, as names and times only, never file contents.
-// Kept in workspace storage beside the board, under the same schema version. No `vscode` import.
-import { LIMITS, SCHEMA_VERSION } from './model';
+// Kept in workspace storage beside the board, under a version of its own. No `vscode` import.
+import { LIMITS, RECORD_VERSION } from './model';
 
 export const MAX_EVENTS = 1000;
 
@@ -21,6 +21,8 @@ const FIELDS = {
   mergeFinished: ['branch', 'card'],
   mergeAborted: ['branch', 'card'],
   branchDeleted: ['branch', 'card'],
+  pushed: ['branch', 'card'],
+  prOpened: ['branch', 'card'],
   gitBlocked: ['card', 'reason'],
 } as const;
 
@@ -29,7 +31,7 @@ export type EventFields<T extends EventType> = { [K in (typeof FIELDS)[T][number
 export type ActivityEvent = { [T in EventType]: { at: number; type: T } & EventFields<T> }[EventType];
 
 export interface ActivityData {
-  version: typeof SCHEMA_VERSION;
+  version: typeof RECORD_VERSION;
   events: ActivityEvent[];
 }
 
@@ -53,14 +55,14 @@ function isEvent(e: unknown): e is ActivityEvent {
 export function parseActivity(raw: unknown): ActivityData | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  if (Object.keys(o).sort().join(',') !== 'events,version' || o.version !== SCHEMA_VERSION) return null;
+  if (Object.keys(o).sort().join(',') !== 'events,version' || o.version !== RECORD_VERSION) return null;
   if (!Array.isArray(o.events) || o.events.length > MAX_EVENTS || !o.events.every(isEvent)) return null;
   return raw as ActivityData;
 }
 
-/** Block reasons that mean Git itself ran and did not succeed. */
-const FAILED = ['git error', 'git took too long'];
-const GIT_EVENTS: readonly EventType[] = ['branchCreated', 'branchSwitched', 'committed', 'merged', 'mergeFinished', 'mergeAborted', 'branchDeleted'];
+/** Block reasons that mean Git or gh itself ran and did not succeed. */
+const FAILED = ['git error', 'git took too long', 'gh error', 'pull request not confirmed'];
+const GIT_EVENTS: readonly EventType[] = ['branchCreated', 'branchSwitched', 'committed', 'merged', 'mergeFinished', 'mergeAborted', 'branchDeleted', 'pushed', 'prOpened'];
 export type Result = 'done' | 'blocked' | 'failed';
 
 /** How a Git event ended; null for events that ran no Git. A merge that stopped on a conflict did not succeed. */
@@ -109,6 +111,10 @@ export function describe(e: ActivityEvent): string {
       return `Merge ${subject(e)} finished`;
     case 'mergeAborted':
       return `Merge ${subject(e)} aborted`;
+    case 'pushed':
+      return `Branch ${e.branch} of "${e.card}" pushed`;
+    case 'prOpened':
+      return `Pull request opened from ${e.branch} for "${e.card}"`;
     case 'gitBlocked':
       return `Git action${e.card ? ` for "${e.card}"` : ''} ${result(e)}: ${e.reason}`;
   }

@@ -223,3 +223,38 @@ test('a notice about an open pull request has a button that asks the host to ope
   $('#notice button').click();
   expect(sent[sent.length - 1]).toEqual({ type: 'openPr', cardId: 'a1' });
 });
+
+test('Remove PR link shows only on a card with a link, and keeps the dialog and what was typed in it', () => {
+  const pr = 'https://github.com/o/r/pull/12';
+  update({ cards: [card('a1', 'Fix login', { pr }), card('a2', 'Write docs')] });
+  const cards = () => [...document.querySelectorAll<HTMLElement>('#board .card')];
+  const dialog = $<HTMLDialogElement>('dialog');
+  const remove = () => [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Remove PR link');
+  cards()[1].click();
+  expect(remove()).toBeUndefined();
+  cards()[0].click();
+  const title = dialog.querySelector('input')!;
+  title.value = 'Fix the login';
+  remove()!.click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'removePr', cardId: 'a1' });
+  expect([dialog.open, title.value, remove()]).toEqual([true, 'Fix the login', undefined]);
+  dialog.close();
+});
+
+test('branch names and "No branch yet" are plain muted text, not code', () => {
+  update({});
+  expect([...document.querySelectorAll('#board .card .branch')].map((e) => [e.tagName, e.textContent])).toEqual([['SPAN', 'No branch yet'], ['SPAN', 'No branch yet'], ['SPAN', 'kl/tidy'], ['SPAN', 'kl/ship']]);
+  expect(document.querySelector('code')).toBeNull();
+});
+
+test('the host can choose the page, but only one that exists', () => {
+  const show = (section: string) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'show', section } }));
+  const before = sent.length;
+  show('settings');
+  expect([$('#settings').hidden, $('#board-view').hidden]).toEqual([false, true]);
+  show('toString');
+  expect($('#settings').hidden).toBe(false);
+  show('board');
+  expect($('#board-view').hidden).toBe(false);
+  expect(sent.length).toBe(before);
+});

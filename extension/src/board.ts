@@ -3,8 +3,9 @@
 // directly.
 import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { ActivityData, ActivityEvent, EventFields, EventType, Result, ago, append, describe, parseActivity, result } from './activity';
+import { ActivityData, ActivityEvent, EventFields, EventType, MERGES, Result, ago, append, describe, parseActivity, result } from './activity';
 import {
+  GitAccess,
   GitRunner,
   MERGING,
   Reason,
@@ -143,6 +144,29 @@ export interface Review {
 export const SECTIONS = ['overview', 'board', 'branches', 'activity', 'settings'] as const;
 export type Section = (typeof SECTIONS)[number];
 
+/** The panel's tab title, following the page it shows. */
+export function panelTitle(section: Section): string {
+  return `KanbanLight: ${section[0].toUpperCase()}${section.slice(1)}`;
+}
+
+/** The views in the Activity Bar container. */
+export const VIEWS = ['cards', 'branches', 'activity'] as const;
+export type ViewName = (typeof VIEWS)[number];
+
+/** What a native view is built from. Only what that view needs is read from Git. */
+export interface ViewData {
+  access: GitAccess;
+  /** Null outside a repository, and for the Activity view, which asks Git nothing. */
+  currentBranch: string | null;
+  columns: Column[];
+  labels: Label[];
+  cards: Array<Card & { overdue: boolean }>;
+  /** For the Branches view only; null for the others and outside a repository. */
+  branches: { base: string | null; rows: BranchRow[] } | null;
+  events: readonly ActivityEvent[];
+  now: number;
+}
+
 /** What the Overview shows: the card owning the current branch, card counts, the latest events. */
 export interface Overview {
   currentCard: string | null;
@@ -204,6 +228,7 @@ export type InboundMessage =
   | { type: 'push'; cardId: string }
   | { type: 'createPr'; cardId: string }
   | { type: 'openPr'; cardId: string }
+  | { type: 'removePr'; cardId: string }
   | { type: 'switchBranch'; branch: string }
   | { type: 'deleteBranch'; branch: string }
   | { type: 'finishMerge' }
@@ -253,6 +278,7 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   push: { cardId: id },
   createPr: { cardId: id },
   openPr: { cardId: id },
+  removePr: { cardId: id },
   switchBranch: { branch: cardBranch },
   deleteBranch: { branch: cardBranch },
   finishMerge: {},
@@ -357,6 +383,8 @@ export interface BoardDeps {
   saveFile?: (name: string, text: string) => Promise<boolean>;
   /** Asks for a file to import. Null when the user cancelled. `read` runs only once `size` is known to be fine. */
   pickFile?: () => Promise<{ size: number; read: () => Promise<Uint8Array> } | null>;
+  /** Tells the user something at once, outside the board's own notice, which belongs to the action still running. */
+  tell?: (text: string) => void;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
@@ -367,6 +395,7 @@ function freeBranch(title: string, taken: ReadonlySet<string>): string | null {
 }
 
 const GH_CACHE_MS = 30_000;
+export const BUSY = 'Another KanbanLight action is running';
 
 /** "1 card", "2 cards". */
 function count(n: number, noun: string): string {
@@ -397,6 +426,18 @@ export class Board {
 
   private readonly git: GitRunner;
   private ui: UiState;
+  private readonly listeners = new Set<() => void>();
+
+  /** Calls `listener` after every message and refresh. Returns what stops it. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  /** Tells every listener to read the board again, such as after Git changed outside it. */
+  refresh(): void {
+    for (const l of [...this.listeners]) l();
+  }
 
   /**
    * Reads the saved board, or seeds the default one on first run, with the sample cards in To Do. Saved data that fails validation is
@@ -441,8 +482,7 @@ export class Board {
     const startBranch = (c: Card): string | null => c.branch ?? (taken && freeBranch(c.title, taken));
     const today = localDay(now);
     const last = this.data.columns.at(-1)?.id;
-    const stored = this.deps.store.get(SECTION_KEY);
-    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
+    const section = this.section();
     const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
     const branches = dir && repo === 'repo' && (section === 'branches' || section === 'overview') ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
@@ -467,6 +507,24 @@ export class Board {
         recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
       },
     };
+  }
+
+  private section(): Section {
+    const stored = this.deps.store.get(SECTION_KEY);
+    return (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
+  }
+
+  /** What one native view shows. Activity runs no Git, Cards reads the current branch, only Branches reads branches. */
+  async viewData(view: ViewName): Promise<ViewData> {
+    const { dir } = this.deps;
+    const access = gitAccess(dir, this.git.trusted());
+    const current = dir && access === 'ok' && view !== 'activity' ? await currentBranch(this.git, dir) : null;
+    const base = dir && current !== null && view === 'branches' ? await defaultBranch(this.git, dir) : null;
+    const now = this.now();
+    const branches = dir && current !== null && view === 'branches' ? { base, rows: await this.branchRows(dir, current, base, now) } : null;
+    const last = this.data.columns.at(-1)?.id;
+    const cards = this.data.cards.map((c) => ({ ...c, overdue: dueState(c.due, localDay(now), c.columnId === last).overdue }));
+    return { access, currentBranch: current, columns: this.data.columns, labels: this.data.labels, cards, branches, events: this.activity.events, now };
   }
 
   /**
@@ -511,7 +569,7 @@ export class Board {
   /** Records one event; it is saved with the change that made it. */
   private log<T extends EventType>(type: T, fields: EventFields<T>): void {
     // The first merge means the steps are understood. Later ones leave them as the user set them.
-    if ((type === 'merged' || type === 'mergeFinished') && !this.hasMerged()) this.ui.stepsCollapsed = true;
+    if (MERGES.includes(type) && !this.hasMerged()) this.ui.stepsCollapsed = true;
     append(this.activity.events, { at: this.now(), type, ...fields } as ActivityEvent);
     this.logged = true;
   }
@@ -520,15 +578,25 @@ export class Board {
     return this.data.columns.find((c) => c.id === id)?.name ?? '';
   }
 
-  /** Applies one validated message and saves. Ignored while another change (or a Git action) runs. */
+  /** Applies one validated message, whoever sent it, then tells the listeners. One action runs at a time. */
   async handle(msg: InboundMessage): Promise<void> {
+    try {
+      await this.run(msg);
+    } finally {
+      this.refresh();
+    }
+  }
+
+  /** Applies a message and saves. While another action runs, a second one is refused, never queued. */
+  private async run(msg: InboundMessage): Promise<void> {
     // The section is a page setting, not a board change, so it is saved even while a change runs.
     if (msg.type === 'section') return void (await this.deps.store.update(SECTION_KEY, msg.section));
     if (msg.type === 'steps') {
       this.ui.stepsCollapsed = msg.collapsed;
       return this.saveUi();
     }
-    if (msg.type === 'ready' || this.busy) return;
+    if (msg.type === 'ready') return;
+    if (this.busy) return this.deps.tell?.(BUSY);
     this.busy = true;
     this.logged = false;
     try {
@@ -544,7 +612,7 @@ export class Board {
   }
 
   private hasMerged(): boolean {
-    return this.activity.events.some((e) => e.type === 'merged' || e.type === 'mergeFinished');
+    return this.activity.events.some((e) => MERGES.includes(e.type));
   }
 
   private async saveUi(): Promise<void> {
@@ -635,6 +703,10 @@ export class Board {
         return !!card && this.createPr(card);
       case 'openPr':
         return !!card && this.openPr(card);
+      case 'removePr':
+        if (!card?.pr) return false;
+        card.pr = null; // Open PR finds it again.
+        return true;
       case 'switchBranch':
         return this.switchTo(m.branch);
       case 'deleteBranch':
@@ -1012,6 +1084,7 @@ export class Board {
     if (found.pr?.url !== link) return this.blocked(card.title, 'pull request link does not match', "The saved pull request link does not match this branch's pull request");
     switch (found.pr.state) {
       case 'MERGED':
+        this.log('prMerged', { branch: card.branch, card: card.title });
         this.place(card, col);
         this.notice = { kind: 'ok', text: `PR merged on GitHub. Run git pull on ${(await defaultBranch(this.git, root)) ?? 'main'} to update.` };
         return true;

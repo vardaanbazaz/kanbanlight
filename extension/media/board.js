@@ -212,6 +212,16 @@
       { key: 'due', label: 'Due date (optional)', kind: 'date', value: card && card.due ? card.due : '' },
     ];
     const p = labelPicker(card ? card.labels : []);
+    if (card && card.pr) {
+      // The dialog stays open, so nothing typed in it is lost.
+      const unlink = button('Remove PR link', () => {
+        if (send({ type: 'removePr', cardId: card.id }) === false) return;
+        unlink.remove();
+        dialog.querySelector('input').focus();
+      }, card.pr);
+      unlink.classList.add('unlink');
+      p.node.append(unlink);
+    }
     const values = (v) => ({ title: v.title, description: v.description, labels: p.value(), due: v.due || null });
     if (!card) {
       openDialog('New card', fields, [['Add', (v) => filled(v.title) && send({ type: 'addCard', columnId, ...values(v) })]], p.node);
@@ -454,7 +464,7 @@
       const li = el('li');
       const info = el('div');
       info.append(
-        el('code', '', b.name),
+        el('span', 'mono', b.name),
         el('div', '', b.card === null ? 'no card' : b.card),
         el('div', 'muted', compared(b, data.base)),
         el('div', 'muted', b.subject + ' · ' + b.when),
@@ -600,7 +610,7 @@
         const c = el('article', active ? 'card active' : 'card');
         c.draggable = true;
         c.tabIndex = 0;
-        c.append(el('div', 'title', card.title), el('code', 'branch', card.branch || 'No branch yet'));
+        c.append(el('div', 'title', card.title), el('span', 'branch', card.branch || 'No branch yet'));
         const chosen = state.labels.filter((l) => card.labels.includes(l.id));
         if (chosen.length) {
           const chips = el('div', 'chips');
@@ -694,6 +704,7 @@
   });
   window.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'state') render(e.data);
+    if (e.data && e.data.type === 'show' && Object.hasOwn(views, e.data.section)) show(e.data.section, false); // Opened from the sidebar.
   });
   vscode.postMessage({ type: 'ready' });
 })();

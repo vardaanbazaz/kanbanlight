@@ -2,7 +2,8 @@ import * as crypto from 'node:crypto';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Board, OpenDoc, parseMessage } from './board';
+import { Board, InboundMessage, OpenDoc, SECTIONS, Section, VIEWS, ViewName, panelTitle, parseMessage } from './board';
+import { TreeNode, newCardMessage, nodeMessage, nodes, titleProblem, welcome } from './tree';
 
 // The parts of the built-in Git extension's API (extensions/git/src/api/git.d.ts) used here.
 interface GitApi {
@@ -14,9 +15,27 @@ interface GitApi {
 type GitRepo = { state: { onDidChange: vscode.Event<void> } };
 
 let panel: vscode.WebviewPanel | undefined;
+/** The window's one Board, made on first need. The panel and the three views share it. */
+let shared: Promise<Board> | undefined;
+let api: GitApi | undefined;
+/** Refreshes the three views. */
+let onBoard: () => void = () => undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
-  context.subscriptions.push(vscode.commands.registerCommand('kanbanlight.openBoard', () => openBoard(context)));
+  const board = (): Promise<Board> => {
+    shared ??= loadBoard(context).catch((e: unknown) => {
+      shared = undefined; // So the next open tries again.
+      throw e;
+    });
+    return shared;
+  };
+  const changed = VIEWS.map((view) => addView(context, view, board));
+  onBoard = () => changed.forEach((c) => c.fire());
+  const command = (name: string, run: (...args: unknown[]) => Promise<void>): void => void context.subscriptions.push(vscode.commands.registerCommand(`kanbanlight.${name}`, run));
+  command('openBoard', async (page) => openBoard(context, await board(), SECTIONS.find((s) => s === page)));
+  command('openSettings', async () => openBoard(context, await board(), 'settings'));
+  command('newCard', async () => newCard(await board()));
+  for (const type of ['switchBranch', 'deleteBranch', 'openPr'] as const) command(type, async (item) => act(await board(), nodeMessage(type, item)));
 }
 
 async function gitApi(): Promise<GitApi | undefined> {
@@ -29,12 +48,8 @@ async function gitApi(): Promise<GitApi | undefined> {
   }
 }
 
-async function openBoard(context: vscode.ExtensionContext): Promise<void> {
-  if (panel) {
-    panel.reveal();
-    return;
-  }
-  const api = await gitApi();
+async function loadBoard(context: vscode.ExtensionContext): Promise<Board> {
+  api = await gitApi();
   // Use the same git binary as VS Code's Git extension; fall back to `git` on PATH.
   const board = await Board.load({
     gitPath: api?.git.path ?? 'git',
@@ -43,38 +58,115 @@ async function openBoard(context: vscode.ExtensionContext): Promise<void> {
     trusted: () => vscode.workspace.isTrusted, // Asked before every Git command; no Git runs until trusted.
     openDocs,
     confirm,
-    openFile: (fsPath, how) => openFile(api, fsPath, how),
+    openFile,
     openUrl: async (url) => void (await vscode.env.openExternal(vscode.Uri.parse(url, true))),
     saveFile,
     pickFile,
+    tell: (text) => void vscode.window.showInformationMessage(text),
   });
-  // The command may have run again while the board loaded; TypeScript cannot see that across the await.
-  const opened = panel as vscode.WebviewPanel | undefined;
-  if (opened) return opened.reveal();
+  board.onChange(onBoard);
+  // Keep the branch current everywhere when it changes outside the board.
+  const watch = (r: GitRepo): void => void context.subscriptions.push(r.state.onDidChange(() => board.refresh()));
+  api?.repositories.forEach(watch);
+  if (api) context.subscriptions.push(api.onDidOpenRepository(watch));
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => board.refresh()));
+  return board;
+}
+
+/** Registers one native view. Returns the event that makes it read its data again. */
+function addView(context: vscode.ExtensionContext, view: ViewName, board: () => Promise<Board>): vscode.EventEmitter<void> {
+  const changed = new vscode.EventEmitter<void>();
+  let hidden = false; // VS Code asks only visible views for data, but a view can be hidden while its answer is due.
+  const tree = vscode.window.createTreeView<TreeNode>(`kanbanlight.${view}`, {
+    treeDataProvider: {
+      onDidChangeTreeData: changed.event,
+      getTreeItem: treeItem,
+      getChildren: async (node) => {
+        if (node) return node.children;
+        if (hidden) return [];
+        const data = await (await board()).viewData(view);
+        await vscode.commands.executeCommand('setContext', `kanbanlight.${view}`, welcome(view, data));
+        return nodes(view, data);
+      },
+    },
+  });
+  const seen = tree.onDidChangeVisibility((e) => {
+    hidden = !e.visible;
+    if (e.visible) changed.fire();
+  });
+  context.subscriptions.push(tree, changed, seen);
+  return changed;
+}
+
+function treeItem(n: TreeNode): vscode.TreeItem {
+  const item = new vscode.TreeItem(n.label, n.collapsed === 'expanded' ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+  Object.assign(item, { id: n.id, description: n.description, tooltip: n.tooltip, contextValue: n.contextValue });
+  if (n.icon) item.iconPath = new vscode.ThemeIcon(n.icon.id, n.icon.color ? new vscode.ThemeColor(n.icon.color) : undefined);
+  if (n.command) item.command = { command: n.command.id, title: n.command.title, arguments: n.command.args };
+  return item;
+}
+
+/** Runs a message from a view. The board's notice shows in the panel, or in VS Code when the panel cannot be seen. */
+async function act(board: Board, msg: InboundMessage | null): Promise<void> {
+  if (!msg) return;
+  const refused = board.busy; // The notice then belongs to the action still running.
+  await board.handle(msg);
+  if (refused || !board.notice || panel?.visible) return;
+  const show = board.notice.kind === 'error' ? vscode.window.showErrorMessage : vscode.window.showInformationMessage;
+  void show(board.notice.text);
+}
+
+async function newCard(board: Board): Promise<void> {
+  const title = await vscode.window.showInputBox({ title: 'New card', prompt: `Title of a new card in ${board.data.columns[0].name}`, validateInput: titleProblem });
+  if (title !== undefined) await act(board, newCardMessage(title, board.data.columns));
+}
+
+/** Shows the panel, on `page` when one is given and otherwise on the page it showed last. */
+async function openBoard(context: vscode.ExtensionContext, board: Board, page?: Section): Promise<void> {
+  if (page) await board.handle({ type: 'section', section: page }); // Saved first, for a page that has yet to load.
+  if (panel) {
+    panel.reveal();
+    if (page) await panel.webview.postMessage({ type: 'show', section: page });
+    return;
+  }
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
-  const p = vscode.window.createWebviewPanel('kanbanlight.board', 'KanbanLight', vscode.ViewColumn.One, {
+  const p = vscode.window.createWebviewPanel('kanbanlight.board', 'KanbanLight', vscode.ViewColumn.Active, {
     enableScripts: true,
     localResourceRoots: [media],
   });
   panel = p;
+  p.iconPath = { light: vscode.Uri.joinPath(media, 'board-light.svg'), dark: vscode.Uri.joinPath(media, 'board-dark.svg') };
+  let closed = false;
+  let posting = false;
+  let again = false;
+  // One at a time, so an older state never lands after a newer one, and a burst of changes sends only the last.
   const post = async (): Promise<void> => {
-    await p.webview.postMessage(await board.view());
+    again = true;
+    if (posting) return;
+    posting = true;
+    try {
+      while (again && !closed) {
+        again = false;
+        const view = await board.view();
+        if (closed) return;
+        p.title = panelTitle(view.section);
+        await p.webview.postMessage(view);
+      }
+    } finally {
+      posting = false;
+    }
   };
   p.webview.html = html(p.webview, media);
-  const subs: vscode.Disposable[] = [
-    p.webview.onDidReceiveMessage(async (raw: unknown) => {
-      const msg = parseMessage(raw);
-      if (msg) await board.handle(msg); // Anything not well formed is dropped; the page still gets the state back.
-      await post();
-    }),
-    p.onDidChangeViewState(() => void post()),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => void post()),
-    // Keep the header's branch current when it changes outside the board.
-    ...(api?.repositories ?? []).map((r) => r.state.onDidChange(() => void post())),
-  ];
-  if (api) subs.push(api.onDidOpenRepository((r) => subs.push(r.state.onDidChange(() => void post()))));
+  const stop = board.onChange(() => void post());
+  p.webview.onDidReceiveMessage(async (raw: unknown) => {
+    const msg = parseMessage(raw);
+    if (msg) await board.handle(msg); // Tells `post` when it is done.
+    else await post(); // Anything not well formed is dropped; the page still gets the state back.
+  });
+  p.onDidChangeViewState(() => void post());
   p.onDidDispose(() => {
-    subs.forEach((s) => s.dispose());
+    closed = true;
+    stop();
     panel = undefined;
   });
 }
@@ -99,7 +191,7 @@ async function pickFile(): Promise<{ size: number; read: () => Promise<Uint8Arra
 }
 
 /** Shows a changed file beside the board. Without the Git extension there is no HEAD copy, so the file just opens. */
-async function openFile(api: GitApi | undefined, fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict'): Promise<void> {
+async function openFile(fsPath: string, how: 'diff' | 'file' | 'deleted' | 'conflict'): Promise<void> {
   const uri = vscode.Uri.file(fsPath);
   // Several conflicted files open at once: keep a tab for each, and all of them in the one column beside the board.
   const options = { viewColumn: vscode.ViewColumn.Beside, preview: how !== 'conflict', preserveFocus: how === 'conflict' };

@@ -1,11 +1,19 @@
 {
   "name": "kanbanlight-vscode",
   "displayName": "KanbanLight",
-  "description": "A board where each card is a real Git branch. Slice 1: proof only.",
+  "description": "A Kanban board where each card is a Git branch.",
   "version": "0.0.1",
   "private": true,
   "publisher": "kanbanlight",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vardaanbazaz/kanbanlight.git",
+    "directory": "extension"
+  },
+  "categories": [
+    "Other"
+  ],
   "engines": {
     "vscode": "^1.136.0"
   },
@@ -21,9 +29,171 @@
     "commands": [
       {
         "command": "kanbanlight.openBoard",
-        "title": "KanbanLight: Open Board"
+        "title": "KanbanLight: Open Board",
+        "shortTitle": "Open board",
+        "icon": "$(project)"
+      },
+      {
+        "command": "kanbanlight.newCard",
+        "title": "KanbanLight: New Card",
+        "shortTitle": "New card",
+        "icon": "$(add)"
+      },
+      {
+        "command": "kanbanlight.openSettings",
+        "title": "KanbanLight: Open Settings",
+        "shortTitle": "Settings",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "kanbanlight.switchBranch",
+        "title": "KanbanLight: Switch to Branch",
+        "shortTitle": "Switch",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "kanbanlight.deleteBranch",
+        "title": "KanbanLight: Delete Branch",
+        "shortTitle": "Delete",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "kanbanlight.openPr",
+        "title": "KanbanLight: Open Pull Request",
+        "shortTitle": "Open pull request",
+        "icon": "$(git-pull-request)"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kanbanlight",
+          "title": "KanbanLight",
+          "icon": "media/activity-bar.svg"
+        }
+      ]
+    },
+    "views": {
+      "kanbanlight": [
+        {
+          "id": "kanbanlight.cards",
+          "name": "Cards",
+          "icon": "media/activity-bar.svg"
+        },
+        {
+          "id": "kanbanlight.branches",
+          "name": "Branches",
+          "icon": "media/activity-bar.svg"
+        },
+        {
+          "id": "kanbanlight.activity",
+          "name": "Activity",
+          "icon": "media/activity-bar.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "kanbanlight.cards",
+        "contents": "Open a folder to use KanbanLight.\n[Open Folder](command:vscode.openFolder)",
+        "when": "kanbanlight.cards == 'no-folder'"
+      },
+      {
+        "view": "kanbanlight.cards",
+        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)\nYour cards are still on the board.\n[Open board](command:kanbanlight.openBoard)",
+        "when": "kanbanlight.cards == 'untrusted'"
+      },
+      {
+        "view": "kanbanlight.cards",
+        "contents": "No cards yet.\n[New card](command:kanbanlight.newCard)",
+        "when": "kanbanlight.cards == 'empty'"
+      },
+      {
+        "view": "kanbanlight.branches",
+        "contents": "Open a folder to use KanbanLight.\n[Open Folder](command:vscode.openFolder)",
+        "when": "kanbanlight.branches == 'no-folder'"
+      },
+      {
+        "view": "kanbanlight.branches",
+        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)",
+        "when": "kanbanlight.branches == 'untrusted'"
+      },
+      {
+        "view": "kanbanlight.branches",
+        "contents": "This folder is not a Git repository.",
+        "when": "kanbanlight.branches == 'not-repo'"
+      },
+      {
+        "view": "kanbanlight.branches",
+        "contents": "No kl/ branches yet. A card gets its branch when it starts work.",
+        "when": "kanbanlight.branches == 'empty'"
+      },
+      {
+        "view": "kanbanlight.activity",
+        "contents": "Open a folder to use KanbanLight.\n[Open Folder](command:vscode.openFolder)",
+        "when": "kanbanlight.activity == 'no-folder'"
+      },
+      {
+        "view": "kanbanlight.activity",
+        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)",
+        "when": "kanbanlight.activity == 'untrusted'"
+      },
+      {
+        "view": "kanbanlight.activity",
+        "contents": "Nothing recorded yet.",
+        "when": "kanbanlight.activity == 'empty'"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "kanbanlight.switchBranch",
+          "when": "false"
+        },
+        {
+          "command": "kanbanlight.deleteBranch",
+          "when": "false"
+        },
+        {
+          "command": "kanbanlight.openPr",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "kanbanlight.newCard",
+          "when": "view == kanbanlight.cards",
+          "group": "navigation@1"
+        },
+        {
+          "command": "kanbanlight.openBoard",
+          "when": "view == kanbanlight.cards",
+          "group": "navigation@2"
+        },
+        {
+          "command": "kanbanlight.openSettings",
+          "when": "view == kanbanlight.cards",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "kanbanlight.switchBranch",
+          "when": "view == kanbanlight.branches && viewItem =~ /^branch\\.(switchable|deletable)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "kanbanlight.deleteBranch",
+          "when": "view == kanbanlight.branches && viewItem == branch.deletable",
+          "group": "inline@2"
+        },
+        {
+          "command": "kanbanlight.openPr",
+          "when": "view == kanbanlight.cards && viewItem == card.pr",
+          "group": "inline@1"
+        }
+      ]
+    }
   },
   "scripts": {
     "typecheck": "tsc -p . --noEmit",

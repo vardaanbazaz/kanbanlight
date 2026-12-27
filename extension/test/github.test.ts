@@ -5,7 +5,8 @@ import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { delimiter, join } from 'node:path';
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Board, BoardDeps, STORE_KEY, parseMessage } from '../src/board';
+import { describe, parseActivity, result } from '../src/activity';
+import { ACTIVITY_KEY, Board, BoardDeps, STORE_KEY, UI_KEY, parseMessage } from '../src/board';
 import { allowed, git, pushBranch, stripCredentials } from '../src/git';
 import { gh, ghAllowed, parseRemote, prUrlIn } from '../src/github';
 import { Card, exportText, parseExport } from '../src/model';
@@ -410,7 +411,7 @@ test('openPr opens only a checked link; import drops a bad one', async () => {
     assert.equal(back.cards[0].pr, pr === URL ? URL : null, pr);
   }
   assert.deepEqual(opened, [URL]);
-  for (const type of ['push', 'createPr', 'openPr']) {
+  for (const type of ['push', 'createPr', 'openPr', 'removePr']) {
     assert.ok(parseMessage({ type, cardId: 'a1' }));
     for (const extra of [{}, { cardId: '../x' }, { cardId: 'a1', url: URL }, { cardId: 'a1', force: true }]) assert.equal(parseMessage({ type, ...extra }), null);
   }
@@ -479,11 +480,15 @@ test('open PR asks origin first: a missing branch or base, or no answer, never r
   await blocked(c, /^main isn't on GitHub yet/);
   rmSync(c.bare, { recursive: true });
   await blocked(c, /^Could not reach origin: /);
-  g(c.dir, 'remote', 'set-url', 'origin', 'https://me:s3cret@127.0.0.1:1/r.git');
+  // Git's answer for an unreachable https remote, which a test may not set: it repeats the URL, credentials included.
+  const fake = join(tmpDir(), 'git');
+  writeFileSync(fake, `#!/bin/sh\n[ "$2" = ls-remote ] || exec git "$@"\necho "fatal: unable to access 'https://me:s3cret@127.0.0.1:1/r.git/': ${'x'.repeat(400)}" >&2\nexit 128\n`);
+  chmodSync(fake, 0o755);
   await c.store.update(STORE_KEY, c.board.data);
-  const gone = await load(c.dir, { parseRemote: () => SLUG, store: c.store });
+  const gone = await load(c.dir, { gitPath: fake, parseRemote: () => SLUG, store: c.store });
   await gone.handle({ type: 'createPr', cardId: c.card.id });
   assert.match(gone.notice?.text ?? '', /^Could not reach origin: /);
+  assert.match(gone.notice?.text ?? '', /https:\/\/127\.0\.0\.1/); // Named, without its credentials.
   assert.doesNotMatch(gone.notice?.text ?? '', /s3cret/);
   assert.ok((gone.notice?.text.length ?? 0) <= 'Could not reach origin: '.length + 300);
   assert.deepEqual(calls(), []);
@@ -532,11 +537,49 @@ test('Done with a PR link: only a merged pull request moves the card, and Git is
     script(answer(state));
     await c.toDone();
     assert.equal(columnOf(c.board, c.card), column, state);
+    const merged = stored(c.store).filter((e) => e.type === 'prMerged');
+    assert.deepEqual(merged, state === 'MERGED' ? [{ type: 'prMerged', branch: B, card: 'Fix login' }] : []);
     assert.equal(c.board.notice?.text, text);
     assert.equal(c.board.notice?.openPr, openPr ? c.card.id : undefined);
     assert.deepEqual(calls().map((x) => x.argv), [['auth', 'status'], ['pr', 'view', B, '--repo', SLUG, '--json', 'url,state']]);
     c.unchanged();
   }
+});
+
+test('a merged pull request collapses the steps like any first merge, and later ones leave them', unix, async () => {
+  const c = await linked();
+  script(answer('MERGED'));
+  const collapsed = async (): Promise<boolean> => (await c.board.view()).stepsCollapsed;
+  assert.equal(await collapsed(), false);
+  await c.toDone();
+  assert.equal(await collapsed(), true);
+  await c.board.handle({ type: 'steps', collapsed: false });
+  c.card.columnId = colId(c.board, 'Review');
+  await c.toDone();
+  assert.equal(await collapsed(), false);
+  const event = c.board.activity.events.find((e) => e.type === 'prMerged');
+  assert.ok(event);
+  assert.deepEqual([describe(event), result(event)], [`Pull request from ${B} for "Fix login" merged on GitHub`, 'done']);
+  assert.ok(parseActivity(c.store.get(ACTIVITY_KEY))); // Loads again.
+  assert.ok(parseActivity({ version: 1, events: [{ at: 1, type: 'prOpened', branch: B, card: 'x' }] })); // A log from before the event.
+  await c.store.update(UI_KEY, undefined);
+  assert.equal((await (await load(c.dir, { store: c.store })).view()).stepsCollapsed, true); // It counts as a merge on load too.
+});
+
+test('removePr: drops only the link, runs no Git and asks nothing; Open PR finds it again', unix, async () => {
+  const c = await linked();
+  const events = c.board.activity.events.length;
+  await c.board.handle({ type: 'removePr', cardId: c.card.id });
+  assert.equal(c.card.pr, null);
+  assert.equal((c.store.get(STORE_KEY) as { cards: Card[] }).cards[0].pr, null);
+  assert.deepEqual([calls(), c.board.activity.events.length], [[], events]);
+  c.unchanged();
+  await c.board.handle({ type: 'removePr', cardId: c.card.id }); // Nothing to remove.
+  assert.equal(c.board.notice, null);
+  await push(c);
+  script(answer('OPEN'));
+  await createPr(c);
+  assert.equal(c.card.pr, URL);
 });
 
 test('Done with a PR link: every failure keeps the card and says why', unix, async () => {

@@ -4,6 +4,19 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-27: The board page has a toolbar, a Review drawer and toasts
+- **Decision:** the left rail and the Branches and Activity pages are gone; the sidebar views replace them. A toolbar switches between Board, Overview and Settings. Filters and the steps are popovers. Review is a drawer on the right that stays closed for a card once closed. Notices are toasts: a plain ok one hides after 6 seconds, one with a button stays until dismissed.
+- Error toasts also stay, until dismissed or the next action, because they say what to do next and nothing else repeats it.
+- Choices made where the request left them open:
+  - Closing the help counts as having seen it, so it does not open by itself again.
+  - The page also remembers which notice was dismissed; otherwise every tab switch would show it again.
+  - When the page kept by the tab and the one stored by the host differ, the host wins: Settings may have been opened from the sidebar while the tab was hidden.
+  - The page is rebuilt after a tab switch (`retainContextWhenHidden` is not used), so a commit message not yet sent is lost with it.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
 ### 2026-12-27: One shared board per window, and one action at a time
 - **Decision:** the panel and the sidebar views use one `Board`, created on first need. It tells listeners after every message and refresh. While an action runs, a second one from anywhere is refused with "Another KanbanLight action is running" and does not run later. Page and steps settings are not actions, so they are never refused.
 - **Why:** two boards would overwrite each other in workspace storage, and two Git actions at once could leave the repository and the cards out of step.

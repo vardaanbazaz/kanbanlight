@@ -3,7 +3,7 @@
 // directly.
 import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { ActivityData, ActivityEvent, EventFields, EventType, MERGES, Result, ago, append, describe, parseActivity, result } from './activity';
+import { ActivityData, ActivityEvent, EventFields, EventType, MERGES, ago, append, describe, parseActivity } from './activity';
 import {
   GitAccess,
   GitRunner,
@@ -98,13 +98,13 @@ export interface BoardView {
   merge: { card: string | null; conflicts: number } | null;
   review: Review | null;
   notice: Notice | null;
+  /** Which action the notice is about, so the page shows the same words again when a later action says them. */
+  noticeId: number;
   busy: boolean;
   section: Section;
   overview: Overview;
-  /** The whole log, newest first. `result` is null for events that ran no Git. */
-  activity: Array<{ text: string; when: string; result: Result | null }>;
   stepsCollapsed: boolean;
-  /** Read only while the Branches page or the Overview is the one shown; null otherwise, or when there is no repository. */
+  /** Read only while the Overview is the page shown; null otherwise, or when there is no repository. */
   branches: { base: string | null; rows: BranchRow[] } | null;
 }
 
@@ -141,7 +141,8 @@ export interface Review {
   github: { push: string | null; pr: string | null; link: string | null };
 }
 
-export const SECTIONS = ['overview', 'board', 'branches', 'activity', 'settings'] as const;
+/** The page's own pages. A stored page that no longer exists counts as Board. */
+export const SECTIONS = ['board', 'overview', 'settings'] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /** The panel's tab title, following the page it shows. */
@@ -407,6 +408,8 @@ const contents = (d: BoardData): string => [count(d.columns.length, 'column'), c
 export class Board {
   notice: Notice | null = null;
   busy = false;
+  /** How many actions have started. */
+  private actions = 0;
   /** Set when an event was recorded during the current change, so it is saved even if the board was not. */
   private logged = false;
   /** Whether Git was merging at the last refresh; null when Git has not been asked or may not run. */
@@ -483,8 +486,7 @@ export class Board {
     const today = localDay(now);
     const last = this.data.columns.at(-1)?.id;
     const section = this.section();
-    const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
-    const branches = dir && repo === 'repo' && (section === 'branches' || section === 'overview') ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
+    const branches = dir && repo === 'repo' && section === 'overview' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
@@ -496,15 +498,15 @@ export class Board {
       merge,
       review,
       notice: this.notice,
+      noticeId: this.actions,
       busy: this.busy,
       section,
-      activity,
       stepsCollapsed: this.ui.stepsCollapsed,
       branches,
       overview: {
         currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
         counts: this.data.columns.map((c) => ({ column: c.name, count: this.data.cards.filter((x) => x.columnId === c.id).length })),
-        recent: activity.slice(0, RECENT).map(({ text, when }) => ({ text, when })),
+        recent: this.activity.events.slice(-RECENT).reverse().map((e) => ({ text: describe(e), when: ago(e.at, now) })),
       },
     };
   }
@@ -598,6 +600,7 @@ export class Board {
     if (msg.type === 'ready') return;
     if (this.busy) return this.deps.tell?.(BUSY);
     this.busy = true;
+    this.actions++;
     this.logged = false;
     try {
       this.notice = null;
@@ -917,7 +920,7 @@ export class Board {
     return this.data.cards.find((c) => c.branch === branch);
   }
 
-  /** The Branches page's Switch: the same checks as starting work, and only to a branch that exists. */
+  /** The Branches view's Switch: the same checks as starting work, and only to a branch that exists. */
   private async switchTo(branch: string): Promise<boolean> {
     const card = this.cardOf(branch)?.title ?? '';
     const root = await this.ready(card);
@@ -931,7 +934,7 @@ export class Board {
     return false;
   }
 
-  /** The Branches page's Delete. A card that used the branch stays, without it. */
+  /** The Branches view's Delete. A card that used the branch stays, without it. */
   private async remove(branch: string): Promise<boolean> {
     const card = this.cardOf(branch);
     const title = card?.title ?? '';

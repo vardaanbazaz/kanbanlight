@@ -160,7 +160,7 @@ test('push: asks with the destination, pushes only the card branch, and records 
   assert.match(c.refs(), /^\w+ commit\trefs\/heads\/kl\/fix-login\n$/);
   assert.equal(g(c.bare, 'rev-parse', B), g(c.dir, 'rev-parse', B));
   assert.deepEqual(stored(c.store).at(-1), { type: 'pushed', branch: B, card: 'Fix login' });
-  assert.equal((await c.board.view()).activity[0].text, `Branch ${B} of "Fix login" pushed`);
+  assert.equal(describe(c.board.activity.events.at(-1)!), `Branch ${B} of "Fix login" pushed`);
   assert.deepEqual(await buttons(c), { push: null, pr: null, link: null });
   writeFileSync(join(c.dir, 'b.txt'), 'more\n');
   g(c.dir, 'commit', '-qam', 'more');
@@ -259,7 +259,7 @@ test('push: a remote with other commits refuses, is never forced, and the messag
   await push(c);
   assert.equal(c.refs(), theirs);
   assert.match(c.board.notice?.text ?? '', /^git push failed: .*rejected/s);
-  assert.match((await c.board.view()).activity[0].text, /failed: git error/);
+  assert.match(describe(c.board.activity.events.at(-1)!), /failed: git error/);
   g(c.dir, 'config', 'remote.origin.mirror', 'true'); // Would force every ref if Git accepted it with a branch.
   await push(c);
   assert.equal(c.refs(), theirs);
@@ -385,7 +385,7 @@ test('open PR: declined, already there, unclear answers and failures never creat
   script({ view: NONE, create: { stdout: 'https://github.com/other/x/pull/1\n' } });
   await createPr(c);
   assert.equal(c.board.notice?.text, 'The PR may have been created; check GitHub');
-  assert.match((await c.board.view()).activity[0].text, /failed: pull request not confirmed/);
+  assert.match(describe(c.board.activity.events.at(-1)!), /failed: pull request not confirmed/);
   assert.equal(c.card.pr, null);
 
   yes = false; // Linking an existing one asks nothing.

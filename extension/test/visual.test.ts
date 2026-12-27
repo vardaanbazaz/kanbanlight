@@ -142,3 +142,10 @@ test('label colours are stored by name: a file from before the theme colours sti
   assert.deepEqual(board.labels, labels);
   for (const c of names) assert.match(css, new RegExp(`\\.chip\\.${c} \\{[^}]*var\\(--vscode-`), c);
 });
+
+test('page: every id the script looks up is in the markup, and the page is not kept alive while hidden', () => {
+  const read = (f: string): string => readFileSync(join(__dirname, '../..', f), 'utf8');
+  const host = read('src/extension.ts');
+  for (const [, id] of read('media/board.js').matchAll(/getElementById\('([^']+)'\)/g)) assert.ok(host.includes(`id="${id}"`), id);
+  assert.doesNotMatch(host, /retainContextWhenHidden/);
+});

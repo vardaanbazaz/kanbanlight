@@ -64,6 +64,10 @@ async function loadBoard(context: vscode.ExtensionContext): Promise<Board> {
     pickFile,
     tell: (text) => void vscode.window.showInformationMessage(text),
   });
+  if (board.notice && !panel) {
+    void vscode.window.showErrorMessage(board.notice.text); // The saved board could not be read. The next action clears the notice.
+    board.notice = null;
+  }
   board.onChange(onBoard);
   // Keep the branch current everywhere when it changes outside the board.
   const watch = (r: GitRepo): void => void context.subscriptions.push(r.state.onDidChange(() => board.refresh()));
@@ -114,6 +118,7 @@ async function act(board: Board, msg: InboundMessage | null): Promise<void> {
   if (refused || !board.notice || panel?.visible) return;
   const show = board.notice.kind === 'error' ? vscode.window.showErrorMessage : vscode.window.showInformationMessage;
   void show(board.notice.text);
+  board.notice = null; // Shown, so the panel does not show it again later.
 }
 
 async function newCard(board: Board): Promise<void> {
@@ -167,6 +172,7 @@ async function openBoard(context: vscode.ExtensionContext, board: Board, page?: 
   p.onDidDispose(() => {
     closed = true;
     stop();
+    if (!board.busy) board.notice = null; // Seen already; a new panel starts without it.
     panel = undefined;
   });
 }
@@ -227,56 +233,62 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <title>KanbanLight</title>
 </head>
 <body>
-<nav id="rail" aria-label="KanbanLight sections">
-<button type="button" data-section="overview">Overview</button>
-<button type="button" data-section="board">Board</button>
-<button type="button" data-section="branches">Branches</button>
-<button type="button" data-section="activity">Activity</button>
-<button type="button" data-section="settings">Settings</button>
-</nav>
-<div id="content">
 <div id="merge" role="status" hidden>
 <span id="merge-text"></span>
-<button id="merge-finish" type="button">Finish merge</button>
+<button id="merge-finish" class="primary" type="button">Finish merge</button>
 <button id="merge-abort" type="button">Abort merge</button>
 </div>
-<div id="notice" role="status" hidden></div>
-<main id="overview" hidden>
-<h1 class="lede">Move a card and KanbanLight handles its Git branch.</h1>
-<div id="overview-body"></div>
-</main>
-<main id="board-view" hidden>
-<header><h1>Board</h1><span id="branch"></span><button id="add-column" type="button">Add column</button><button id="steps-toggle" type="button" aria-controls="steps" aria-label="How the board works" title="How the board works">?</button></header>
-<ol id="steps" aria-label="How the board works"></ol>
-<div id="sample" hidden>
-<span>These sample cards show how the board works. Cards that already have a branch are kept.</span>
-<button id="sample-dismiss" type="button">Remove sample cards</button>
-</div>
-<div id="filters" role="search">
-<input id="filter-text" type="search" maxlength="200" placeholder="Search cards" aria-label="Search cards">
-<select id="filter-label" aria-label="Filter by label"><option value="">Any label</option></select>
-<select id="filter-due" aria-label="Filter by due date">
+<header id="toolbar">
+<h1 id="title">Board</h1>
+<span id="branch"></span>
+<nav id="pages" aria-label="Pages">
+<button type="button" data-section="board">Board</button>
+<button type="button" data-section="overview">Overview</button>
+<button type="button" data-section="settings">Settings</button>
+</nav>
+<div id="board-tools">
+<button id="review-open" type="button" hidden>Review changes</button>
+<button id="add-column" type="button">Add column</button>
+<div class="tools">
+<button id="filter-toggle" type="button" aria-expanded="false" aria-controls="filters">Filter</button>
+<div id="filters" class="popover" role="search" hidden>
+<label>Search <input id="filter-text" type="search" maxlength="200" placeholder="Title, description or branch"></label>
+<label>Label <select id="filter-label"><option value="">Any label</option></select></label>
+<label>Due date <select id="filter-due">
 <option value="">Any due date</option>
 <option value="overdue">Overdue</option>
 <option value="week">This week</option>
-</select>
-<select id="filter-branch" aria-label="Filter by branch state">
+</select></label>
+<label>Branch state <select id="filter-branch">
 <option value="">Any branch state</option>
 <option value="none">No branch</option>
 <option value="progress">In progress</option>
 <option value="merged">Merged</option>
-</select>
-<button id="filter-clear" type="button">Clear</button>
-<span id="filter-count" role="status"></span>
+</select></label>
+<div class="buttons"><span id="filter-count" role="status"></span><button id="filter-clear" type="button">Clear</button></div>
 </div>
-<section id="review" aria-labelledby="review-title" hidden>
-<h2 id="review-title"></h2>
+</div>
+<div class="tools">
+<button id="help-toggle" type="button" aria-expanded="false" aria-controls="help" title="How the board works">?</button>
+<div id="help" class="popover" role="group" aria-label="How the board works" hidden><ol id="steps"></ol></div>
+</div>
+</div>
+</header>
+<main id="board-view" hidden>
+<div id="sample" hidden>
+<span>These are sample cards. Drag one to try the board.</span>
+<button id="sample-dismiss" type="button">Remove sample cards</button>
+</div>
+<div id="work">
+<div id="board"></div>
+<aside id="review" aria-labelledby="review-title" hidden>
+<div class="head"><h2 id="review-title"></h2><button id="review-close" type="button">Close</button></div>
 <p id="review-info"></p>
 <ul id="review-files"></ul>
 <form id="review-form">
 <label for="review-message">Commit message</label>
 <input id="review-message" type="text" maxlength="200" autocomplete="off">
-<button type="submit">Commit</button>
+<button class="primary" type="submit">Commit</button>
 </form>
 <div id="review-github">
 <button id="review-push" type="button" aria-describedby="review-push-why">Push branch</button>
@@ -284,19 +296,14 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <button id="review-pr" type="button" aria-describedby="review-pr-why">Open PR…</button>
 <span id="review-pr-why"></span>
 </div>
-</section>
-<div id="board"></div>
+</aside>
+</div>
 </main>
-<main id="branches" hidden>
-<h1>Branches</h1>
-<div id="branches-body"></div>
+<main id="overview" class="page" hidden>
+<p class="lede">Move a card and KanbanLight handles its Git branch.</p>
+<div id="overview-body"></div>
 </main>
-<main id="activity" hidden>
-<h1>Activity</h1>
-<div id="activity-body"></div>
-</main>
-<main id="settings" hidden>
-<h1>Settings</h1>
+<main id="settings" class="page" hidden>
 <section>
 <h2>Labels</h2>
 <div id="labels-body"></div>
@@ -322,7 +329,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <button id="delete-all" type="button">Delete all data…</button>
 </section>
 </main>
-</div>
+<div id="toast-ok" class="toast" role="status"></div>
+<div id="toast-error" class="toast" role="alert"></div>
 <dialog id="dialog"></dialog>
 <script nonce="${nonce}" src="${js}"></script>
 </body>

@@ -10,13 +10,14 @@
   ];
   const board = document.getElementById('board');
   const branchEl = document.getElementById('branch');
-  const noticeEl = document.getElementById('notice');
   const dialog = document.getElementById('dialog');
-  const rail = document.getElementById('rail');
-  const railButtons = Array.from(rail.querySelectorAll('button'));
-  const views = { overview: document.getElementById('overview'), board: document.getElementById('board-view'), branches: document.getElementById('branches'), activity: document.getElementById('activity'), settings: document.getElementById('settings') };
-  const branchesBody = document.getElementById('branches-body');
-  const activityBody = document.getElementById('activity-body');
+  const titleEl = document.getElementById('title');
+  const pages = document.getElementById('pages');
+  const pageButtons = Array.from(pages.querySelectorAll('button'));
+  const boardTools = document.getElementById('board-tools');
+  const views = { board: document.getElementById('board-view'), overview: document.getElementById('overview'), settings: document.getElementById('settings') };
+  const toasts = { ok: document.getElementById('toast-ok'), error: document.getElementById('toast-error') };
+  const TOAST_MS = 6000;
   const overviewBody = document.getElementById('overview-body');
   const mergeEl = document.getElementById('merge');
   const mergeText = document.getElementById('merge-text');
@@ -24,6 +25,7 @@
   const reviewTitle = document.getElementById('review-title');
   const reviewInfo = document.getElementById('review-info');
   const reviewFiles = document.getElementById('review-files');
+  const reviewClose = document.getElementById('review-close');
   const reviewForm = document.getElementById('review-form');
   const reviewMessage = document.getElementById('review-message');
   const pushButton = document.getElementById('review-push');
@@ -31,7 +33,11 @@
   const prButton = document.getElementById('review-pr');
   const prWhy = document.getElementById('review-pr-why');
   const stepsEl = document.getElementById('steps');
-  const stepsToggle = document.getElementById('steps-toggle');
+  const reviewOpen = document.getElementById('review-open');
+  const popovers = {
+    filter: { toggle: document.getElementById('filter-toggle'), panel: document.getElementById('filters') },
+    help: { toggle: document.getElementById('help-toggle'), panel: document.getElementById('help') },
+  };
   const sampleEl = document.getElementById('sample');
   // One path per column action, drawn on a 16 by 16 grid.
   const ICONS = {
@@ -52,15 +58,47 @@
   let reviewShown = ''; // The file list on screen, so an unrelated refresh does not rebuild it.
   let committing = false;
   let waiting = false;
-  let section = null; // Taken from the host on the first state only; the page owns it after that.
+  let section = null; // The page shown. The host's stored one decides on the first state; the page owns it after that.
   let openMenu = null; // { menu, trigger } of the column menu that is open, if any.
-  let refocus = null; // Column id whose menu button gets focus back after the next render.
+  let openerKey; // What opened the dialog, by its data-key: the board may be redrawn while the dialog is open.
+  let moving = null; // Card id just dropped on a review column: its Review drawer takes the focus.
+  let reviewOpener = null; // Card id that opened the drawer, for the focus once it closes.
+  let toastKey = ''; // The notice last looked at, so an unrelated refresh does not touch its toast.
+  let toastTimer = 0;
+  // Kept by VS Code while another tab hides the page: filters, page, the card whose Review was closed, the notice dismissed.
+  const kept = readKept(vscode.getState());
 
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  }
+
+  /** The kept state, with anything of the wrong type left out. The label id is checked once the labels are known. */
+  function readKept(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const f = o.filters && typeof o.filters === 'object' ? o.filters : {};
+    const id = (v) => (typeof v === 'string' && /^[a-z0-9]{1,16}$/.test(v) ? v : '');
+    const option = (select, v) => (Array.from(select.options).some((x) => x.value === v) ? v : '');
+    return {
+      filters: { text: typeof f.text === 'string' ? f.text.slice(0, 200) : '', label: id(f.label), due: option(filters.due, f.due), branch: option(filters.branch, f.branch) },
+      page: typeof o.page === 'string' && Object.hasOwn(views, o.page) ? o.page : null,
+      closedReview: id(o.closedReview) || null,
+      seen: Number.isSafeInteger(o.seen) ? o.seen : null,
+    };
+  }
+
+  function keep() {
+    for (const k in filters) kept.filters[k] = filters[k].value;
+    vscode.setState(kept);
+  }
+
+  /** Focuses the redrawn control with this data-key. False when it is gone. */
+  function focusKey(key) {
+    const e = key && board.querySelector('[data-key="' + key + '"]'); // Keys are made here, from ids that are [a-z0-9] only.
+    if (e) e.focus();
+    return !!e;
   }
 
   /** The icon of a column action. The words beside it say the same, so it is hidden from screen readers. */
@@ -97,6 +135,7 @@
   /** fields: [{key, label, kind: 'input'|'area'|'select'|'date', max, value}]; actions: [[label, fn(values) -> false keeps it open]]. */
   function openDialog(heading, fields, actions, extra) {
     picker = null;
+    openerKey = document.activeElement.dataset.key;
     dialog.replaceChildren(el('h3', '', heading));
     const inputs = {};
     for (const f of fields) {
@@ -121,6 +160,7 @@
         }),
       );
     }
+    row.firstChild.classList.add('primary');
     row.append(button('Cancel', () => dialog.close()));
     dialog.append(row);
     dialog.showModal(); // Esc closes it (the dialog's own cancel).
@@ -256,8 +296,7 @@
     labelsBody.replaceChildren(list);
   }
 
-  function renderLabelFilter(labels) {
-    const chosen = filters.label.value;
+  function renderLabelFilter(labels, chosen) {
     filters.label.replaceChildren(
       Object.assign(el('option', '', 'Any label'), { value: '' }),
       ...labels.map((l) => Object.assign(el('option', '', l.name), { value: l.id })),
@@ -289,7 +328,13 @@
   function show(name, remember) {
     section = name;
     for (const k in views) views[k].hidden = k !== name;
-    for (const b of railButtons) b.setAttribute('aria-current', b.dataset.section === name ? 'page' : 'false');
+    for (const b of pageButtons) {
+      b.setAttribute('aria-current', b.dataset.section === name ? 'page' : 'false');
+      if (b.dataset.section === name) titleEl.textContent = b.textContent;
+    }
+    boardTools.hidden = name !== 'board';
+    kept.page = name;
+    vscode.setState(kept);
     if (remember) vscode.postMessage({ type: 'section', section: name }); // Not a board change, so not send().
   }
 
@@ -311,7 +356,7 @@
     items.push(['Delete', () => send({ type: 'deleteColumn', columnId: id })]);
     const trigger = el('button', 'menu-button', '⋯');
     trigger.type = 'button';
-    trigger.dataset.col = id;
+    trigger.dataset.key = 'menu-' + id;
     trigger.title = 'Column actions';
     trigger.setAttribute('aria-label', 'Actions for column ' + colData.name);
     trigger.setAttribute('aria-haspopup', 'menu');
@@ -331,8 +376,7 @@
         b.addEventListener('click', (ev) => {
           ev.stopPropagation();
           closeMenu(true); // Focus goes back to the button, so a dialog returns it there too.
-          refocus = id;
-          if (fn() === false) refocus = null; // Host busy: nothing will render.
+          fn();
         });
         menu.append(b);
       }
@@ -364,9 +408,24 @@
     return 'No Git action';
   }
 
+  function setPopover(name, open) {
+    popovers[name].panel.hidden = !open;
+    popovers[name].toggle.setAttribute('aria-expanded', String(open));
+  }
+
+  /** Closes a popover for the user, who has then seen the help and is not shown it again unasked. */
+  function closePopover(name) {
+    if (popovers[name].panel.hidden) return;
+    setPopover(name, false);
+    if (name === 'help' && last && !last.stepsCollapsed) vscode.postMessage({ type: 'steps', collapsed: true }); // Not a board change, so not send().
+  }
+
+  /** The help opens by itself once, while the steps are new and sample cards are there; the first merge closes it. */
   function renderSteps(state) {
-    stepsEl.hidden = state.stepsCollapsed;
-    stepsToggle.setAttribute('aria-expanded', String(!state.stepsCollapsed));
+    const samples = state.cards.some((c) => c.sample);
+    if (!last && !state.stepsCollapsed && samples) setPopover('help', true);
+    if (last && !last.stepsCollapsed && state.stepsCollapsed) setPopover('help', false);
+    popovers.help.toggle.textContent = state.stepsCollapsed ? '?' : 'How it works';
     stepsEl.replaceChildren(
       ...[['start', 'In Progress', 'branch'], ['review', 'Review', 'commit'], ['merge', 'Done', 'merge']].map(([action, name, result], i) => {
         const col = state.columns.find((c) => c.action === action);
@@ -375,7 +434,7 @@
         return li;
       }),
     );
-    sampleEl.hidden = !state.cards.some((c) => c.sample);
+    sampleEl.hidden = !samples;
   }
 
   /** Overview: every card branch against the default branch, the stale ones, and the cards with a pull request link. */
@@ -414,7 +473,7 @@
       const empty = el('div', 'empty');
       const open = button('Open Board', () => {
         show('board', true);
-        railButtons[1].focus();
+        pageButtons[0].focus();
       });
       const start = state.columns.find((c) => c.action === 'start');
       const eg = start ? ', such as ' + start.name : '';
@@ -449,62 +508,6 @@
     overviewBody.replaceChildren(...parts);
   }
 
-  function renderBranches(state) {
-    const data = state.branches;
-    if (!data) {
-      branchesBody.replaceChildren(el('p', 'muted', state.noBranch === null ? 'Loading…' : state.noBranch));
-      return;
-    }
-    if (data.rows.length === 0) {
-      branchesBody.replaceChildren(el('p', 'muted', 'No kl/ branches yet.'));
-      return;
-    }
-    const list = el('ul', 'branches');
-    for (const b of data.rows) {
-      const li = el('li');
-      const info = el('div');
-      info.append(
-        el('span', 'mono', b.name),
-        el('div', '', b.card === null ? 'no card' : b.card),
-        el('div', 'muted', compared(b, data.base)),
-        el('div', 'muted', b.subject + ' · ' + b.when),
-      );
-      const actions = el('div', 'branch-actions');
-      if (b.current) actions.append(el('span', 'here', 'Current branch'));
-      else {
-        const to = button('Switch', () => send({ type: 'switchBranch', branch: b.name }));
-        to.setAttribute('aria-label', 'Switch to ' + b.name);
-        actions.append(to);
-        if (b.ahead === 0) {
-          const onBase = state.currentBranch === data.base;
-          const del = button(onBase ? 'Delete' : 'Switch to ' + data.base + ' to delete', () => send({ type: 'deleteBranch', branch: b.name }));
-          del.disabled = !onBase;
-          del.setAttribute('aria-label', del.textContent + ': ' + b.name);
-          actions.append(del);
-        }
-      }
-      li.append(info, actions);
-      list.append(li);
-    }
-    branchesBody.replaceChildren(list);
-  }
-
-  function renderActivity(events) {
-    if (events.length === 0) {
-      activityBody.replaceChildren(el('p', 'muted', 'Nothing recorded yet.'));
-      return;
-    }
-    const list = el('ol', 'events');
-    for (const e of events) {
-      const li = el('li');
-      li.append(el('span', 'what', e.text));
-      if (e.result) li.append(el('span', 'result ' + e.result, e.result));
-      li.append(el('span', 'when', e.when));
-      list.append(li);
-    }
-    activityBody.replaceChildren(list);
-  }
-
   function renderMerge(m) {
     mergeEl.hidden = !m;
     if (!m) return;
@@ -513,11 +516,70 @@
     mergeText.textContent = what + (m.card === null ? '' : ': ' + m.card);
   }
 
+  function hideToast() {
+    clearTimeout(toastTimer);
+    for (const t of Object.values(toasts)) t.replaceChildren();
+  }
+
+  /** An ok toast without a button of its own hides after a while. Errors stay: they often say what to do next. */
+  function renderToast(state) {
+    const n = state.notice;
+    const key = JSON.stringify([state.noticeId, n]);
+    if (key === toastKey) return;
+    toastKey = key;
+    hideToast();
+    if (!n || kept.seen === state.noticeId) return;
+    const dismiss = () => {
+      const inside = toasts[n.kind].contains(document.activeElement);
+      hideToast();
+      kept.seen = state.noticeId;
+      vscode.setState(kept);
+      if (inside) pageButtons.find((b) => b.dataset.section === section).focus();
+    };
+    const box = el('div', 'toast-box ' + n.kind);
+    box.append(el('span', 'toast-text', n.text));
+    if (n.openPr) box.append(button('Open PR page', () => send({ type: 'openPr', cardId: n.openPr })));
+    box.append(button('Dismiss', dismiss));
+    toasts[n.kind].append(box);
+    if (n.kind !== 'ok' || n.openPr) return;
+    const on = { hover: false, focus: false };
+    const wait = () => {
+      clearTimeout(toastTimer);
+      if (!on.hover && !on.focus) toastTimer = setTimeout(dismiss, TOAST_MS);
+    };
+    for (const [event, what, value] of [['mouseenter', 'hover', true], ['mouseleave', 'hover', false], ['focusin', 'focus', true], ['focusout', 'focus', false]]) {
+      box.addEventListener(event, () => {
+        on[what] = value;
+        wait();
+      });
+    }
+    wait();
+  }
+
+  /** Shows the drawer, or the button that brings it back once it was closed for this card. */
+  function showReview(r) {
+    const open = !!r && kept.closedReview !== r.cardId;
+    reviewEl.hidden = !open;
+    reviewOpen.hidden = !r || open;
+  }
+
+  function focusReview() {
+    (reviewForm.hidden ? reviewClose : reviewMessage).focus();
+  }
+
+  function closeReview() {
+    kept.closedReview = last.review.cardId;
+    vscode.setState(kept);
+    showReview(last.review);
+    if (!focusKey(reviewOpener && 'card-' + reviewOpener)) reviewOpen.focus();
+    reviewOpener = null;
+  }
+
   function renderReview(state) {
     const r = state.review;
     const committed = committing && !state.busy && !!state.notice && state.notice.kind === 'ok';
     if (!state.busy) committing = false;
-    reviewEl.hidden = !r;
+    showReview(r);
     if (!r) return;
     if (committed || r.cardId !== reviewCard) {
       reviewCard = r.cardId;
@@ -561,33 +623,40 @@
   function render(state) {
     waiting = state.busy;
     document.body.classList.toggle('busy', waiting);
-    if (section === null) show(state.section, false);
+    if (!last) {
+      if (section !== state.section) show(state.section, false);
+      for (const k of ['text', 'due', 'branch']) filters[k].value = kept.filters[k];
+    }
     renderOverview(state);
-    renderBranches(state);
-    renderActivity(state.activity);
     renderMerge(state.merge);
     renderReview(state);
+    renderSteps(state); // Before `last` changes: it looks at what the state was.
+    renderLabelFilter(state.labels, last ? filters.label.value : kept.filters.label);
     last = state;
     if (picker) {
       if (picker.pending !== null && !state.busy) picker.answer(state);
       picker.update(state.labels);
     }
     renderLabels(state.labels);
-    renderLabelFilter(state.labels);
-    renderSteps(state);
     branchEl.textContent = state.currentBranch === null ? state.noBranch : 'On branch: ' + state.currentBranch;
-    noticeEl.hidden = !state.notice;
-    if (state.notice) {
-      noticeEl.textContent = state.notice.text;
-      noticeEl.className = state.notice.kind;
-      const cardId = state.notice.openPr;
-      if (cardId) noticeEl.append(button('Open PR page', () => send({ type: 'openPr', cardId: cardId })));
-    }
+    renderToast(state);
     renderBoard(state);
+    if (moving !== null && !state.busy) {
+      if (state.review && state.review.cardId === moving && !reviewEl.hidden) {
+        reviewOpener = moving;
+        focusReview();
+      }
+      moving = null;
+    }
   }
 
   function renderBoard(state) {
-    openMenu = null; // The board is rebuilt below, menu and all.
+    openMenu = null; // The board is rebuilt below, menu and all. The focus and the scroll positions are put back.
+    const focused = board.contains(document.activeElement) ? document.activeElement.dataset.key : '';
+    const left = board.scrollLeft;
+    const tops = new Map(Array.from(board.querySelectorAll('.cards')).map((l) => [l.dataset.list, l.scrollTop]));
+    const active = Object.values(filters).filter((f) => f.value.trim() !== '').length;
+    popovers.filter.toggle.textContent = active ? 'Filter (' + active + ')' : 'Filter';
     filterCount.textContent = 'Showing ' + state.cards.filter(matches).length + ' of ' + state.cards.length;
     board.replaceChildren();
     state.columns.forEach((colData, i) => {
@@ -596,46 +665,28 @@
       const head = el('div', 'column-head');
       const tools = el('div', 'tools');
       tools.append(columnMenu(colData, i, state.columns.length, tools));
-      head.append(el('h2', '', colData.name), tools);
-      const line = el('p', 'action');
-      const lineText = el('span', '', colData.actionText);
-      line.append(icon(colData.action), lineText);
+      const all = state.cards.filter((c) => c.columnId === id);
+      const visible = all.filter(matches);
+      const what = el('span', 'action');
+      what.title = colData.actionText;
+      what.setAttribute('role', 'img');
+      what.setAttribute('aria-label', colData.actionText);
+      what.append(icon(colData.action));
+      head.append(what, el('h2', '', colData.name), el('span', 'count', visible.length === all.length ? String(all.length) : visible.length + ' of ' + all.length), tools);
+      const hintLine = el('p', 'hint');
+      hintLine.hidden = true;
       const hint = (on) => {
         col.classList.toggle('drop', on);
-        lineText.textContent = on ? dropHint(dragging, colData, state.base) : colData.actionText;
+        hintLine.hidden = !on;
+        hintLine.textContent = on ? dropHint(dragging, colData, state.base) : '';
       };
-      col.append(head, line);
-      for (const card of state.cards.filter((c) => c.columnId === id && matches(c))) {
-        const active = card.branch !== null && card.branch === state.currentBranch;
-        const c = el('article', active ? 'card active' : 'card');
-        c.draggable = true;
-        c.tabIndex = 0;
-        c.append(el('div', 'title', card.title), el('span', 'branch', card.branch || 'No branch yet'));
-        const chosen = state.labels.filter((l) => card.labels.includes(l.id));
-        if (chosen.length) {
-          const chips = el('div', 'chips');
-          chips.append(...chosen.map(chip));
-          c.append(chips);
-        }
-        if (card.due) c.append(el('div', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
-        if (card.pr) {
-          const pr = button(prName(card.pr), () => send({ type: 'openPr', cardId: card.id }), card.pr);
-          pr.classList.add('pr');
-          c.append(pr);
-        }
-        if (active) c.append(el('div', 'here', 'Current branch'));
-        c.addEventListener('dragstart', (e) => {
-          e.dataTransfer.setData('text/plain', card.id);
-          dragging = card;
-        });
-        c.addEventListener('dragend', () => (dragging = null));
-        c.addEventListener('click', () => cardDialog(card));
-        c.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' && e.target === c) cardDialog(card); // Not for a button inside the card.
-        });
-        col.append(c);
-      }
-      col.append(button('Add card', () => cardDialog(null, id)));
+      const list = el('div', 'cards');
+      list.dataset.list = id;
+      list.append(...visible.map((card) => cardNode(card, state)));
+      const add = button('Add card', () => cardDialog(null, id));
+      add.classList.add('add-card');
+      add.dataset.key = 'add-' + id;
+      col.append(head, hintLine, list, add);
       col.addEventListener('dragover', (e) => {
         if (waiting) return;
         e.preventDefault();
@@ -648,26 +699,63 @@
         e.preventDefault();
         hint(false);
         const cardId = e.dataTransfer.getData('text/plain');
-        if (cardId) send({ type: 'move', cardId: cardId, columnId: id });
+        if (cardId && send({ type: 'move', cardId: cardId, columnId: id }) !== false && colData.action === 'review') moving = cardId;
       });
       board.append(col);
+      list.scrollTop = tops.get(id) || 0;
     });
-    if (refocus !== null) {
-      const t = board.querySelector('[data-col="' + refocus + '"]'); // Ids are [a-z0-9] only.
-      if (t) t.focus();
-      refocus = null;
-    }
+    board.scrollLeft = left;
+    focusKey(focused);
   }
 
-  rail.addEventListener('click', (e) => {
+  function cardNode(card, state) {
+    const active = card.branch !== null && card.branch === state.currentBranch;
+    const c = el('article', active ? 'card active' : 'card');
+    c.draggable = true;
+    c.tabIndex = 0;
+    c.dataset.key = 'card-' + card.id;
+    const chips = el('div', 'chips');
+    if (active) chips.append(el('span', 'here', 'Current branch'));
+    chips.append(el('span', 'branch', card.branch || 'No branch yet'), ...state.labels.filter((l) => card.labels.includes(l.id)).map(chip));
+    if (card.due) chips.append(el('span', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
+    if (card.pr) {
+      const pr = button(prName(card.pr), () => send({ type: 'openPr', cardId: card.id }), card.pr);
+      pr.classList.add('pr');
+      pr.dataset.key = 'pr-' + card.id;
+      chips.append(pr);
+    }
+    c.append(el('div', 'title', card.title), chips);
+    c.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/plain', card.id);
+      dragging = card;
+    });
+    c.addEventListener('dragend', () => (dragging = null));
+    c.addEventListener('click', () => cardDialog(card));
+    c.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target === c) cardDialog(card); // Not for a button inside the card.
+    });
+    return c;
+  }
+
+  pages.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (b) show(b.dataset.section, true);
   });
-  rail.addEventListener('keydown', (e) => {
-    const at = railButtons.indexOf(document.activeElement);
-    if (at < 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
-    e.preventDefault();
-    railButtons[(at + (e.key === 'ArrowDown' ? 1 : -1) + railButtons.length) % railButtons.length].focus();
+  for (const [name, other] of [['filter', 'help'], ['help', 'filter']]) {
+    popovers[name].toggle.addEventListener('click', () => {
+      if (!popovers[name].panel.hidden) return closePopover(name);
+      closePopover(other); // They open in the same corner.
+      setPopover(name, true);
+      if (name === 'filter') filters.text.focus();
+    });
+  }
+  reviewClose.addEventListener('click', closeReview);
+  reviewOpen.addEventListener('click', () => {
+    kept.closedReview = null;
+    vscode.setState(kept);
+    reviewOpener = null;
+    showReview(last.review);
+    focusReview();
   });
   pushButton.addEventListener('click', () => send({ type: 'push', cardId: reviewCard }));
   prButton.addEventListener('click', () => send({ type: prButton.dataset.linked ? 'openPr' : 'createPr', cardId: reviewCard }));
@@ -675,17 +763,19 @@
   document.getElementById('merge-abort').addEventListener('click', () => send({ type: 'abortMerge' }));
   for (const f of Object.values(filters)) {
     f.addEventListener('input', () => {
-      if (last) renderBoard(last);
+      if (!last) return;
+      keep();
+      renderBoard(last);
     });
   }
   document.getElementById('filter-clear').addEventListener('click', () => {
     for (const f of Object.values(filters)) f.value = '';
+    keep();
     if (last) renderBoard(last);
   });
   for (const [id, type] of [['sample-dismiss', 'dismissSample'], ['restore-sample', 'restoreSample'], ['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
     document.getElementById(id).addEventListener('click', () => send({ type }));
   }
-  stepsToggle.addEventListener('click', () => vscode.postMessage({ type: 'steps', collapsed: !stepsEl.hidden })); // Not a board change, so not send().
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();
@@ -695,16 +785,25 @@
   document.addEventListener('click', () => closeMenu(false));
   dialog.addEventListener('close', () => {
     picker = null;
-    if (!waiting) refocus = null; // Cancelled: no render follows. Save sets waiting first.
+    if (!board.contains(document.activeElement)) focusKey(openerKey);
   });
 
   document.getElementById('add-column').addEventListener('click', () => columnDialog(null));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && dialog.open) dialog.close();
+    if (e.key !== 'Escape') return;
+    if (dialog.open) return dialog.close();
+    if (section !== 'board') return;
+    const name = Object.keys(popovers).find((k) => !popovers[k].panel.hidden);
+    if (!name && reviewEl.hidden) return;
+    e.preventDefault(); // Esc would also empty the search box.
+    if (!name) return closeReview();
+    closePopover(name);
+    popovers[name].toggle.focus();
   });
   window.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'state') render(e.data);
     if (e.data && e.data.type === 'show' && Object.hasOwn(views, e.data.section)) show(e.data.section, false); // Opened from the sidebar.
   });
+  if (kept.page) show(kept.page, false); // At once, without waiting for the host.
   vscode.postMessage({ type: 'ready' });
 })();

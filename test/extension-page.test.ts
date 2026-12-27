@@ -1,6 +1,6 @@
 // The VS Code extension's page script, run in jsdom against the markup the extension writes. It lives here
 // because jsdom is a dependency of this package and the extension adds none.
-import { beforeAll, expect, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import script from '../extension/media/board.js?raw';
 import host from '../extension/src/extension.ts?raw';
 
@@ -44,7 +44,7 @@ const state = {
   busy: false,
   section: 'board',
   overview: { currentCard: null, counts: [], recent: [] },
-  activity: [],
+  noticeId: 0,
   branches: null,
 };
 
@@ -63,10 +63,34 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = function () {
     this.open = false;
   };
-  document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(host)![1];
-  new Function('acquireVsCodeApi', script)(() => ({ postMessage: (m: Record<string, unknown>) => sent.push(m) }));
-  window.dispatchEvent(new MessageEvent('message', { data: state }));
 });
+
+let saved: unknown; // What the page last gave setState.
+const added: Array<() => void> = [];
+/** A new page, as VS Code makes one each time its tab is shown again. */
+function boot(kept: unknown = undefined, first: object = {}): void {
+  for (const remove of added.splice(0)) remove();
+  document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(host)![1];
+  const spies = [window, document].map((target) => {
+    const real = target.addEventListener.bind(target);
+    return vi.spyOn(target, 'addEventListener').mockImplementation((type: string, fn: EventListenerOrEventListenerObject) => {
+      real(type, fn);
+      added.push(() => target.removeEventListener(type, fn));
+    });
+  });
+  new Function('acquireVsCodeApi', script)(() => ({
+    postMessage: (m: Record<string, unknown>) => sent.push(m),
+    getState: () => kept,
+    setState: (v: unknown) => (saved = structuredClone(v)),
+  }));
+  spies.forEach((x) => x.mockRestore());
+  update(first);
+}
+const update = (more: object) => window.dispatchEvent(new MessageEvent('message', { data: { ...state, ...more } }));
+const latest = () => sent[sent.length - 1];
+const esc = (on: Element = document.activeElement!) => on.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+beforeEach(() => boot());
+afterEach(() => vi.useRealTimers());
 
 test('each filter, filters combined, Clear and the count', () => {
   const count = () => $('#filter-count').textContent;
@@ -146,27 +170,46 @@ test('the GitHub buttons follow the host: a plain reason when off, a message whe
   expect(document.querySelector('a')).toBeNull();
 });
 
-const update = (more: object) => window.dispatchEvent(new MessageEvent('message', { data: { ...state, ...more } }));
+test('the help opens by itself only for new steps with sample cards, and its button follows the host', () => {
+  const samples = [card('s1', 'Try me', { sample: true })];
+  const help = () => [!$('#help').hidden, $('#help-toggle').getAttribute('aria-expanded'), $('#help-toggle').textContent];
+  for (const [first, want] of [
+    [{ cards: samples }, [true, 'true', 'How it works']],
+    [{}, [false, 'false', 'How it works']],
+    [{ cards: samples, stepsCollapsed: true }, [false, 'false', '?']],
+  ] as const) {
+    boot(undefined, first);
+    expect(help()).toEqual(want);
+  }
+  boot(undefined, { cards: samples });
+  expect([...document.querySelectorAll('#help li')].map((l) => l.textContent)).toEqual(['1 In Progress = branch', '2 Review = commit', '3 Done = merge']);
+  expect(document.querySelectorAll('#help svg[aria-hidden="true"]').length).toBe(3);
+  esc(document.body); // Closed by the user, so it is not shown unasked again.
+  expect(latest()).toEqual({ type: 'steps', collapsed: true });
+  expect(document.activeElement).toBe($('#help-toggle'));
+  update({ cards: samples });
+  expect($('#help').hidden).toBe(true);
+  update({ cards: samples, stepsCollapsed: true });
+  const before = sent.length;
+  $('#help-toggle').click();
+  expect(help()).toEqual([true, 'true', '?']);
+  $('#help-toggle').click();
+  expect([help()[0], sent.length]).toEqual([false, before]);
+  boot(undefined, { cards: samples });
+  update({ cards: samples, stepsCollapsed: true }); // The first merge.
+  expect($('#help').hidden).toBe(true);
+});
 
-test('the steps strip, its ? button and the sample banner follow the host', () => {
-  update({});
-  expect([...document.querySelectorAll('#steps li')].map((l) => l.textContent)).toEqual(['1 In Progress = branch', '2 Review = commit', '3 Done = merge']);
-  expect(document.querySelectorAll('#steps svg[aria-hidden="true"]').length).toBe(3);
+test('the sample line shows only with sample cards', () => {
   expect($('#sample').hidden).toBe(true);
-  $('#steps-toggle').click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'steps', collapsed: true });
   update({ stepsCollapsed: true, cards: [card('s1', 'Try me', { sample: true })] });
-  expect($('#steps').hidden).toBe(true);
-  expect($('#steps-toggle').getAttribute('aria-expanded')).toBe('false');
-  $('#steps-toggle').click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'steps', collapsed: false });
   expect($('#sample').hidden).toBe(false);
   expect($('#overview-body .empty').textContent).toBe('Sample cards are waiting in Board. Each title says what to do.Open Board');
   $('#sample-dismiss').click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'dismissSample' });
+  expect(latest()).toEqual({ type: 'dismissSample' });
   update({});
   $('#restore-sample').click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'restoreSample' });
+  expect(latest()).toEqual({ type: 'restoreSample' });
 });
 
 test('while a card is dragged, the column under it says what the drop does', () => {
@@ -184,14 +227,16 @@ test('while a card is dragged, the column under it says what the drop does', () 
     $('#board .card').dispatchEvent(start);
     return [...document.querySelectorAll('.column')].map((col) => {
       col.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
-      const text = col.querySelector('.action')!.textContent;
+      const hint = col.querySelector<HTMLElement>('.hint')!;
+      const text = hint.hidden ? null : hint.textContent;
       const on = col.classList.contains('drop');
       col.dispatchEvent(new MouseEvent('dragleave', { relatedTarget: document.body }));
-      return [text, on, col.querySelector('.action')!.textContent];
+      expect(hint.hidden).toBe(true);
+      return [text, on, col.querySelector<HTMLElement>('.action')!.title];
     });
   };
   expect(drag('kl/fix-login')).toEqual([
-    ['No Git action', false, 'No Git action'], // The card's own column: a drop does nothing.
+    [null, false, 'No Git action'], // The card's own column: a drop does nothing.
     ['Drop to start kl/fix-login', true, 'Starts work on a branch'],
     ['Drop to review changes', true, 'Review changes, then commit'],
     ['Drop to merge into main', true, 'Merges into main'],
@@ -216,12 +261,159 @@ test('the Overview lists branches, stale ones and PR links', () => {
   expect(after('Branches').textContent).toBe('Folder not trusted');
 });
 
-test('a notice about an open pull request has a button that asks the host to open it', () => {
-  const notice = { kind: 'error', text: 'The pull request is still open on GitHub', openPr: 'a1' };
-  window.dispatchEvent(new MessageEvent('message', { data: { ...state, notice } }));
-  expect($('#notice').textContent).toBe('The pull request is still open on GitHubOpen PR page');
-  $('#notice button').click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'openPr', cardId: 'a1' });
+const toast = () => [...document.querySelectorAll('.toast-box')].map((t) => [t.parentElement!.getAttribute('role'), t.querySelector('.toast-text')!.textContent]);
+const press = (label: string) => [...document.querySelectorAll<HTMLElement>('.toast button')].find((b) => b.textContent === label)!.click();
+const ok = { kind: 'ok', text: 'Done it' };
+
+test('toast: a plain ok one hides after 6 seconds, but not while hovered or focused', () => {
+  vi.useFakeTimers();
+  update({ notice: ok, noticeId: 1 });
+  expect(toast()).toEqual([['status', 'Done it']]);
+  vi.advanceTimersByTime(5999);
+  update({ notice: ok, noticeId: 1 }); // An unrelated refresh neither redraws it nor restarts the time.
+  expect(toast().length).toBe(1);
+  vi.advanceTimersByTime(1);
+  expect(toast()).toEqual([]);
+  update({ notice: ok, noticeId: 1 });
+  expect(toast()).toEqual([]);
+  update({ notice: ok, noticeId: 2 }); // The same words from a later action show again.
+  const box = $('.toast-box');
+  box.dispatchEvent(new Event('mouseenter'));
+  box.querySelector('button')!.focus();
+  vi.advanceTimersByTime(20_000);
+  box.dispatchEvent(new Event('mouseleave'));
+  vi.advanceTimersByTime(20_000);
+  expect(toast().length).toBe(1);
+  box.querySelector('button')!.blur();
+  vi.advanceTimersByTime(6000);
+  expect(toast()).toEqual([]);
+});
+
+test('toast: errors and toasts with a button stay until dismissed or the next action', () => {
+  vi.useFakeTimers();
+  const open = { kind: 'error', text: 'The pull request is still open on GitHub', openPr: 'a1' };
+  for (const [i, notice, role] of [[1, { kind: 'error', text: 'No' }, 'alert'], [2, open, 'alert'], [3, { ...ok, openPr: 'a1' }, 'status']] as const) {
+    update({ notice, noticeId: i });
+    vi.advanceTimersByTime(60_000);
+    expect(toast()).toEqual([[role, notice.text]]);
+  }
+  press('Open PR page');
+  expect(latest()).toEqual({ type: 'openPr', cardId: 'a1' });
+  update({ noticeId: 4 });
+  expect(toast()).toEqual([]);
+  update({ notice: open, noticeId: 5 });
+  $('.toast button:last-child').focus();
+  press('Dismiss');
+  expect(toast()).toEqual([]);
+  expect(document.activeElement!.textContent).toBe('Board'); // The focus does not get lost.
+  boot(saved, { notice: open, noticeId: 5 }); // Another tab and back.
+  expect(toast()).toEqual([]);
+  boot(undefined, { notice: open, noticeId: 5 });
+  expect(toast().length).toBe(1);
+});
+
+test('toolbar: three pages in text, the current one marked, and no rail or removed page left', () => {
+  const pages = () => [...document.querySelectorAll('#pages button')].map((b) => [b.tagName, b.textContent, b.getAttribute('aria-current')]);
+  expect(pages()).toEqual([['BUTTON', 'Board', 'page'], ['BUTTON', 'Overview', 'false'], ['BUTTON', 'Settings', 'false']]);
+  expect(document.querySelector('#rail, #branches, #activity, [data-section="branches"], [data-section="activity"]')).toBeNull();
+  expect($('#branch').textContent).toBe('On branch: main');
+  $('[data-section="overview"]').click();
+  expect(latest()).toEqual({ type: 'section', section: 'overview' });
+  expect([$('#overview').hidden, $('#board-view').hidden, $('#board-tools').hidden, $('#title').textContent]).toEqual([false, true, true, 'Overview']);
+  expect(pages().map((p) => p[2])).toEqual(['false', 'page', 'false']);
+  update({ merge: { card: null, conflicts: 1 } });
+  expect($('#merge').hidden).toBe(false);
+  expect($('#merge').compareDocumentPosition($('#toolbar')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('filter panel: opens on its button, shows how many filters are on, and Esc gives the focus back', () => {
+  const button = $('#filter-toggle');
+  expect([$('#filters').hidden, button.textContent]).toEqual([true, 'Filter']);
+  button.click();
+  expect([$('#filters').hidden, button.getAttribute('aria-expanded'), document.activeElement]).toEqual([false, 'true', $('#filter-text')]);
+  set('#filter-text', 'login');
+  set('#filter-label', 'l1');
+  expect([button.textContent, $('.column .count').textContent]).toEqual(['Filter (2)', '1 of 3']);
+  expect(esc()).toBe(false); // Prevented, so the search text is not emptied by the browser.
+  expect([$('#filters').hidden, button.getAttribute('aria-expanded'), document.activeElement, button.textContent]).toEqual([true, 'false', button, 'Filter (2)']);
+  $('#filter-clear').click();
+  expect([button.textContent, $('.column .count').textContent]).toEqual(['Filter', '3']);
+});
+
+const review = { cardId: 'a3', title: 'Tidy', branch: 'kl/tidy', files: [{ path: 'a.txt', tracked: true }], total: 1, ahead: null, base: 'main', github: { push: null, pr: null, link: null } };
+const columns = [...state.columns, { id: 'c3', name: 'Review', action: 'review', actionText: 'Review changes, then commit' }];
+const drawer = () => [!$('#review').hidden, !$('#review-open').hidden];
+
+test('review drawer: opens for the card in review, stays closed for it once closed, and comes back on request', () => {
+  expect(drawer()).toEqual([false, false]);
+  update({ review });
+  expect([...drawer(), document.activeElement]).toEqual([true, false, document.body]); // Opened by itself: no focus taken.
+  $('#review-close').click();
+  expect([...drawer(), document.activeElement]).toEqual([false, true, $('#review-open')]);
+  update({ review });
+  update({});
+  update({ review });
+  expect(drawer()).toEqual([false, true]);
+  boot(saved, { review });
+  expect(drawer()).toEqual([false, true]);
+  $('#review-open').click();
+  expect([...drawer(), document.activeElement]).toEqual([true, false, $('#review-message')]);
+  $<HTMLInputElement>('#review-message').value = 'half a message';
+  esc();
+  expect([...drawer(), document.activeElement]).toEqual([false, true, $('#review-open')]);
+  $('#review-open').click();
+  expect($<HTMLInputElement>('#review-message').value).toBe('half a message');
+  $('#review-close').click();
+  update({ review: { ...review, cardId: 'a4' } }); // Closed for the other card only.
+  expect(drawer()).toEqual([true, false]);
+});
+
+test('review drawer: dropping a card on Review moves the focus to the message, and closing returns it to the card', () => {
+  const drop = (files: object[]) => {
+    update({ columns });
+    const e = new Event('drop', { bubbles: true, cancelable: true });
+    Object.assign(e, { dataTransfer: { getData: () => 'a3' } });
+    document.querySelectorAll('.column')[2].dispatchEvent(e);
+    expect(latest()).toEqual({ type: 'move', cardId: 'a3', columnId: 'c3' });
+    update({ columns, busy: true });
+    update({ columns, review: { ...review, files }, noticeId: 1 });
+  };
+  drop(review.files);
+  expect(document.activeElement).toBe($('#review-message'));
+  esc();
+  expect(document.activeElement).toBe($('[data-key="card-a3"]'));
+  boot();
+  drop([]);
+  expect(document.activeElement).toBe($('#review-close')); // Nothing to commit, so there is no message field.
+});
+
+test('a refresh keeps the focus and the scroll positions of the board', () => {
+  $('[data-key="card-a2"]').focus();
+  $('.cards').scrollTop = 40;
+  $('#board').scrollLeft = 30;
+  update({});
+  expect([document.activeElement, $('.cards').scrollTop, $('#board').scrollLeft]).toEqual([$('[data-key="card-a2"]'), 40, 30]);
+  $('[data-key="card-a2"]').click();
+  update({}); // Redrawn while the dialog is open.
+  $('dialog').dispatchEvent(new Event('close'));
+  expect(document.activeElement).toBe($('[data-key="card-a2"]'));
+});
+
+test('filters and the page come back after a tab switch; anything invalid in the kept state is ignored', () => {
+  set('#filter-text', 'login');
+  set('#filter-label', 'l1');
+  $('[data-section="settings"]').click();
+  boot(saved, { section: 'settings' });
+  expect([$('#settings').hidden, $('#filter-toggle').textContent, shown()]).toEqual([false, 'Filter (2)', ['Fix login']]);
+  boot(saved, { section: 'settings', labels: [] }); // The label was deleted meanwhile.
+  expect([$('#filter-toggle').textContent, $<HTMLSelectElement>('#filter-label').value]).toEqual(['Filter (1)', '']);
+  boot(saved, { section: 'overview' }); // The host was asked for another page while this one was hidden.
+  expect([$('#overview').hidden, $('#settings').hidden]).toEqual([false, true]);
+  const bad = [null, 'x', 7, [], { filters: 'x', page: 'branches', closedReview: '../x', seen: 'x' }, { filters: { text: 5, label: ['l1'], due: 'never', branch: 1 }, page: 'toString', closedReview: 1 }];
+  for (const kept of bad) {
+    boot(kept, { review });
+    expect([$('#board-view').hidden, $('#filter-toggle').textContent, shown().length, $('#review').hidden], JSON.stringify(kept)).toEqual([false, 'Filter', 4, false]);
+  }
 });
 
 test('Remove PR link shows only on a card with a link, and keeps the dialog and what was typed in it', () => {

@@ -200,5 +200,5 @@ test('one action at a time: a second caller is refused, not queued, and the firs
 });
 
 test('panel title follows the page', () => {
-  assert.deepEqual(SECTIONS.map(panelTitle), ['KanbanLight: Overview', 'KanbanLight: Board', 'KanbanLight: Branches', 'KanbanLight: Activity', 'KanbanLight: Settings']);
+  assert.deepEqual(SECTIONS.map(panelTitle), ['KanbanLight: Board', 'KanbanLight: Overview', 'KanbanLight: Settings']);
 });

@@ -409,8 +409,6 @@ test('messages from the webview are validated', () => {
     { type: 'abortMerge' },
     { type: 'section', section: 'overview' },
     { type: 'section', section: 'board' },
-    { type: 'section', section: 'branches' },
-    { type: 'section', section: 'activity' },
     { type: 'section', section: 'settings' },
     { type: 'dismissSample' },
     { type: 'restoreSample' },
@@ -472,6 +470,8 @@ test('messages from the webview are validated', () => {
     { type: 'deleteAll', confirmed: true },
     { type: 'section', section: 'Overview' },
     { type: 'section', section: 1 },
+    { type: 'section', section: 'branches' },
+    { type: 'section', section: 'activity' },
     { type: 'section', section: 'board', extra: true },
   ]) {
     assert.equal(parseMessage(bad), null, JSON.stringify(bad));
@@ -628,6 +628,7 @@ test('overview: current card, counts per column and the last 10 events newest fi
     { column: 'Done', count: 0 },
   ]);
   assert.equal(v.overview.recent.length, 10);
+  assert.ok(!('activity' in v)); // The whole log goes to the sidebar only.
   assert.deepEqual(v.overview.recent.slice(0, 3), [
     { text: 'Card "Fix login" moved from To Do to In Progress', when: '3 h ago' },
     { text: 'Branch kl/fix-login created for "Fix login"', when: '3 h ago' },
@@ -647,8 +648,10 @@ test('section: remembered per workspace, even while a change runs, and a fresh b
   board.busy = false;
   assert.equal(store.get(SECTION_KEY), 'board');
   assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
-  await store.update(SECTION_KEY, 'nowhere');
-  assert.equal((await board.view()).section, 'board');
+  for (const gone of ['branches', 'activity', 'nowhere', 7]) { // The first two were pages once.
+    await store.update(SECTION_KEY, gone);
+    assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
+  }
   await store.update(SECTION_KEY, 'overview');
   assert.equal((await board.view()).section, 'overview'); // A stored section is kept.
   assert.equal(stored(store).length, 0); // Not an activity event.

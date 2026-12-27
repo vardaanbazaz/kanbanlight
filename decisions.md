@@ -4,6 +4,34 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-27: A card with a pull request is merged on GitHub, never locally
+- **Decision:** moving a card that has a PR link into a merge column runs no local merge. `gh pr view` must return the saved link: a merged pull request moves the card, an open or closed one does not. Cards without a PR link merge locally as before. Unsaved files in the repository block the move, as they block every other Git action.
+- **Why:** `main` is protected, so a local merge into `main` could not be pushed. The pull request on GitHub is the merge.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: Open PR asks origin which branches it has
+- **Decision:** the Git allowlist gains `ls-remote --heads origin <kl/ branch> <main or master>`. It runs before the Open PR question and again after it. A missing branch, a missing base or an unreachable origin stops before `gh pr create`.
+- **Why:** the local remote-tracking refs can be out of date, and GitHub needs both branches to open a pull request.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: A fresh board opens on Board
+- **Decision:** with no stored section the page is Board. A stored section is kept. This replaces "the Overview is the default page" in the 2026-12-24 entry.
+- **Why:** the sample cards and steps that explain the board are on the Board page.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: The test-repo script pushes main itself
+- **Decision:** with `--remote`, and only then, the script runs `git push -u origin main` to the remote it just set. It is never forced and never prompts for a password. A failed push keeps the repo and exits non-zero. This is the script's one network call.
+- **Why:** a pull request needs `main` on GitHub, and pushing it was a step done by hand.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
 ### 2026-12-24: The board explains itself with sample cards, a steps strip and drop hints
 - **Decision:** a first open seeds three sample cards in To Do whose titles say what to do. The Board page has a three-step strip, an icon and colour per column action, and a hint on the column under a dragged card. The Overview lists branches, stale branches and cards with a PR link, with no charts.
 - `kanbanlight.ui` holds whether the samples were dismissed and whether the steps are collapsed. It is validated and never exported. "Delete all data" resets it with the samples dismissed.

@@ -215,3 +215,11 @@ test('the Overview lists branches, stale ones and PR links', () => {
   update({ noBranch: 'Folder not trusted', currentBranch: null });
   expect(after('Branches').textContent).toBe('Folder not trusted');
 });
+
+test('a notice about an open pull request has a button that asks the host to open it', () => {
+  const notice = { kind: 'error', text: 'The pull request is still open on GitHub', openPr: 'a1' };
+  window.dispatchEvent(new MessageEvent('message', { data: { ...state, notice } }));
+  expect($('#notice').textContent).toBe('The pull request is still open on GitHubOpen PR page');
+  $('#notice button').click();
+  expect(sent[sent.length - 1]).toEqual({ type: 'openPr', cardId: 'a1' });
+});

@@ -68,7 +68,7 @@ export async function findPr(runner: GitRunner, dir: string, slug: string, branc
   try {
     const { url, state } = JSON.parse(r.stdout) as { url: unknown; state: unknown };
     const link = prUrlIn(String(url), slug);
-    if (link) return { ok: true, pr: { url: link, state: String(state).toLowerCase() } };
+    if (link) return { ok: true, pr: { url: link, state: String(state) } };
   } catch {
     // Reported below.
   }

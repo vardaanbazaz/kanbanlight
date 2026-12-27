@@ -610,7 +610,7 @@ test('overview: current card, counts per column and the last 10 events newest fi
   let t = 0;
   const board = await load(dir, { now: () => t });
   let v = await board.view();
-  assert.equal(v.section, 'overview');
+  assert.equal(v.section, 'board');
   assert.equal(v.overview.currentCard, null);
   assert.deepEqual(v.overview.recent, []);
   const card = await addCard(board, 'Fix login');
@@ -639,7 +639,7 @@ test('overview: current card, counts per column and the last 10 events newest fi
   assert.deepEqual([ago(0, 59_000), ago(0, 60_000), ago(0, 86_400_000), ago(0, 3 * 86_400_000), ago(5, 0)], ['just now', '1 min ago', '1 day ago', '3 days ago', 'just now']);
 });
 
-test('section: remembered per workspace, even while a change runs, and defaults to Overview', async () => {
+test('section: remembered per workspace, even while a change runs, and a fresh board opens on Board', async () => {
   const store = memStore();
   const board = await Board.load({ gitPath: 'git', dir: null, store });
   board.busy = true;
@@ -648,7 +648,9 @@ test('section: remembered per workspace, even while a change runs, and defaults 
   assert.equal(store.get(SECTION_KEY), 'board');
   assert.equal((await (await Board.load({ gitPath: 'git', dir: null, store })).view()).section, 'board');
   await store.update(SECTION_KEY, 'nowhere');
-  assert.equal((await board.view()).section, 'overview');
+  assert.equal((await board.view()).section, 'board');
+  await store.update(SECTION_KEY, 'overview');
+  assert.equal((await board.view()).section, 'overview'); // A stored section is kept.
   assert.equal(stored(store).length, 0); // Not an activity event.
 });
 

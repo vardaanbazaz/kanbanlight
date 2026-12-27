@@ -211,7 +211,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </section>
 <section>
 <h2>Sample board</h2>
-<p>Adds the three sample cards to the first column. Nothing is deleted.</p>
+<p>Adds any missing sample cards to the first column. Nothing is deleted.</p>
 <button id="restore-sample" type="button">Restore sample board</button>
 </section>
 <section>

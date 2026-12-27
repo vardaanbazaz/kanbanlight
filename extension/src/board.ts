@@ -23,6 +23,7 @@ import {
   deleteBranch,
   finishMerge,
   gitAccess,
+  githubOrigin,
   mergeBranch,
   mergeHead,
   nameFiles,
@@ -31,6 +32,7 @@ import {
   planPush,
   pushBranch,
   PushPlan,
+  remoteProblem,
   repoRoot,
   startBranch,
 } from './git';
@@ -77,6 +79,8 @@ import {
 export interface Notice {
   kind: 'ok' | 'error';
   text: string;
+  /** The card whose pull request the notice offers to open. */
+  openPr?: string;
 }
 
 export interface BoardView {
@@ -175,6 +179,8 @@ const BLOCKED: Record<Reason, string> = {
   'push-url': 'origin pushes to a different URL',
   'not-ahead': 'no commits to push',
   'not-pushed': 'branch not pushed',
+  unreachable: 'could not reach origin',
+  'no-remote-base': 'default branch not on origin',
   'gh-missing': 'gh not installed',
   'gh-signed-out': 'gh not signed in',
   'gh-error': 'gh error',
@@ -436,7 +442,7 @@ export class Board {
     const today = localDay(now);
     const last = this.data.columns.at(-1)?.id;
     const stored = this.deps.store.get(SECTION_KEY);
-    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'overview';
+    const section = (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
     const activity = [...this.activity.events].reverse().map((e) => ({ text: describe(e), when: ago(e.at, now), result: result(e) }));
     const branches = dir && repo === 'repo' && (section === 'branches' || section === 'overview') ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
@@ -661,9 +667,9 @@ export class Board {
   private restoreSample(): boolean {
     const col = this.data.columns[0];
     const added = this.addSamples(col);
-    if (added > 0) this.notice = { kind: 'ok', text: `Added ${count(added, 'sample card')} to ${col.name}.` };
+    if (added > 0) this.notice = { kind: 'ok', text: `Added ${count(added, 'sample card')}` };
     else if (this.data.cards.length >= LIMITS.cards) this.fail(`A board holds at most ${LIMITS.cards} cards. Nothing was changed.`);
-    else this.notice = { kind: 'ok', text: 'The sample cards are already on the board.' };
+    else this.notice = { kind: 'ok', text: 'All sample cards are already on the board' };
     return added > 0;
   }
 
@@ -816,7 +822,8 @@ export class Board {
     if (card.columnId === col.id) return false;
     if (col.action === 'start') return this.start(card, col);
     if (col.action === 'review' && !(await this.onOwnBranch(card))) return false;
-    if (col.action === 'merge') return this.merge(card, col);
+    // A card with a pull request is merged on GitHub, never here.
+    if (col.action === 'merge') return card.pr ? this.followPr(card, col, card.pr) : this.merge(card, col);
     this.place(card, col);
     return true;
   }
@@ -911,6 +918,10 @@ export class Board {
   private async prProblem(dir: string, plan: PushPlan | Refusal): Promise<Refusal | null> {
     if (!plan.ok) return plan;
     if (plan.unpushed !== 0) return no('not-pushed', 'Push the branch first');
+    return this.ghState(dir);
+  }
+
+  private ghState(dir: string): Promise<Refusal | null> {
     const now = this.now();
     if (!this.ghAsked || now - this.ghAsked.at >= GH_CACHE_MS) this.ghAsked = { at: now, problem: ghProblem(this.git, dir) };
     return this.ghAsked.problem;
@@ -959,13 +970,16 @@ export class Board {
     if (!at) return false;
     const { root, branch } = at;
     const plan = await this.plan(root, branch);
-    const problem = await this.prProblem(root, plan);
-    if (!plan.ok || problem) return this.refused(card.title, problem ?? (plan as Refusal));
+    if (!plan.ok) return this.refused(card.title, plan);
+    // Origin is asked before gh. A branch already known to be unpushed needs no network to say so.
+    const away = plan.unpushed === 0 ? await remoteProblem(this.git, root, branch, plan.base) : null;
+    const problem = away ?? (await this.prProblem(root, plan));
+    if (problem) return this.refused(card.title, problem);
     const found = await findPr(this.git, root, plan.slug, branch);
     if (!found.ok) return this.refused(card.title, found);
     if (found.pr) {
       card.pr = found.pr.url;
-      this.notice = { kind: 'ok', text: `${branch} already has a pull request (${found.pr.state}). It is now linked to the card.` };
+      this.notice = { kind: 'ok', text: `${branch} already has a pull request (${found.pr.state.toLowerCase()}). It is now linked to the card.` };
       return true;
     }
     const line = card.title.replace(/\s+/g, ' '); // A line break in the title must not add a line to the question.
@@ -974,7 +988,7 @@ export class Board {
     if (!(await this.confirm(question, 'Open PR'))) return false;
     const again = await this.stillAt(card, plan);
     if (!again) return false;
-    const changed = await this.prProblem(root, again);
+    const changed = (await this.prProblem(root, again)) ?? (await remoteProblem(this.git, root, branch, again.base));
     if (changed) return this.refused(card.title, changed);
     const r = await createPr(this.git, root, { slug: again.slug, base: again.base, branch, title: card.title, body: card.description });
     if (!r.ok) return this.refused(card.title, r);
@@ -982,6 +996,34 @@ export class Board {
     this.log('prOpened', { branch, card: card.title });
     this.notice = { kind: 'ok', text: `Opened a pull request for ${branch}.` };
     return true;
+  }
+
+  /** A card with a pull request reaches a merge column only once GitHub says it is merged. Changes nothing in Git. */
+  private async followPr(card: Card, col: Column, link: string): Promise<boolean> {
+    const root = await this.ready(card.title);
+    if (!root) return false;
+    const origin = await githubOrigin(this.git, root, this.deps.parseRemote ?? parseRemote);
+    if (!origin.ok) return this.refused(card.title, origin);
+    const problem = await this.ghState(root);
+    if (problem) return this.refused(card.title, problem);
+    if (!card.branch) return this.blocked(card.title, BLOCKED['no-branch'], 'This card has no branch, so its pull request cannot be checked. Nothing was changed.');
+    const found = await findPr(this.git, root, origin.slug, card.branch);
+    if (!found.ok) return this.refused(card.title, found);
+    if (found.pr?.url !== link) return this.blocked(card.title, 'pull request link does not match', "The saved pull request link does not match this branch's pull request");
+    switch (found.pr.state) {
+      case 'MERGED':
+        this.place(card, col);
+        this.notice = { kind: 'ok', text: `PR merged on GitHub. Run git pull on ${(await defaultBranch(this.git, root)) ?? 'main'} to update.` };
+        return true;
+      case 'OPEN':
+        this.blocked(card.title, 'pull request still open', 'The pull request is still open on GitHub');
+        this.notice = { kind: 'error', text: 'The pull request is still open on GitHub', openPr: card.id };
+        return false;
+      case 'CLOSED':
+        return this.blocked(card.title, 'pull request closed', 'The pull request was closed without being merged.');
+      default:
+        return this.blocked(card.title, BLOCKED['gh-error'], 'gh gave an answer that could not be read. Nothing was changed.');
+    }
   }
 
   /** Opens the card's pull request in the browser. Runs no Git. */

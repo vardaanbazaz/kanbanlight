@@ -1,7 +1,7 @@
 // Git access for the board. No `vscode` import, so the tests run this exact code against real repos.
 // Every call goes through execFile with an argument array (never a shell), and only the exact argument
 // forms in `allowed` can run. Nothing here rebases, resets, cleans, stashes, fetches or forces, and the only
-// push is one card branch to `origin`.
+// push is one card branch to `origin`. The only other call that reaches `origin` asks which branches it has.
 // In an untrusted workspace `git` refuses every call, since repo configuration (hooks, fsmonitor,
 // core.* programs) can make even a read-only command run arbitrary programs. In a trusted one, hooks
 // run on commit, merge and push as they do in normal Git.
@@ -58,6 +58,8 @@ export function allowed([command, ...a]: readonly string[]): boolean {
       return a.length === 4 && same(a.slice(0, 3), ...LAST_COMMIT) && isCardRef(a[3]);
     case 'push':
       return a.length === 3 && same(a.slice(0, 2), '-u', 'origin') && CARD_BRANCH.test(a[2]);
+    case 'ls-remote':
+      return a.length === 4 && same(a.slice(0, 2), '--heads', 'origin') && CARD_BRANCH.test(a[2]) && (BASE_BRANCHES as readonly string[]).includes(a[3]);
     case 'remote':
       return same(a, 'get-url', 'origin') || same(a, 'get-url', '--push', '--all', 'origin');
     case 'rev-list': {
@@ -99,6 +101,8 @@ export type Reason =
   | 'push-url'
   | 'not-ahead'
   | 'not-pushed'
+  | 'unreachable'
+  | 'no-remote-base'
   | 'gh-missing'
   | 'gh-signed-out'
   | 'gh-error'
@@ -172,7 +176,7 @@ export function git(runner: GitRunner, cwd: string, args: string[]): Promise<Run
   if (slow) Object.assign(env, { GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
   // Literal pathspecs: a file named `*.txt` or `:/` means that file only, never a pattern.
   else Object.assign(env, { LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '1' });
-  const timeout = slow ? (runner.slowMs ?? 60_000) : 10_000;
+  const timeout = slow ? (runner.slowMs ?? 60_000) : args[0] === 'ls-remote' ? 30_000 : 10_000;
   return run(runner.path, ['--no-optional-locks', ...args], { cwd, env, timeout });
 }
 
@@ -500,13 +504,20 @@ export interface PushPlan {
   unpushed: number | null;
 }
 
-/** Whether `branch` can be pushed to GitHub, and where to. Reads only, and only from this repository. */
-export async function planPush(runner: GitRunner, dir: string, branch: string, parse: (url: string) => string | null): Promise<PushPlan | Refusal> {
+/** `origin` when it is a GitHub repository. Reads only this repository's settings. */
+export async function githubOrigin(runner: GitRunner, dir: string, parse: (url: string) => string | null): Promise<{ ok: true; url: string; slug: string } | Refusal> {
   const origin = await git(runner, dir, ['remote', 'get-url', 'origin']);
   const url = origin.stdout.trim();
   const slug = origin.code === 0 ? parse(url) : null;
-  if (!slug) return no('no-remote', 'This repository has no GitHub remote named origin');
-  const shown = stripCredentials(url);
+  return slug ? { ok: true, url, slug } : no('no-remote', 'This repository has no GitHub remote named origin');
+}
+
+/** Whether `branch` can be pushed to GitHub, and where to. Reads only, and only from this repository. */
+export async function planPush(runner: GitRunner, dir: string, branch: string, parse: (url: string) => string | null): Promise<PushPlan | Refusal> {
+  const origin = await githubOrigin(runner, dir, parse);
+  if (!origin.ok) return origin;
+  const { slug } = origin;
+  const shown = stripCredentials(origin.url);
   // `pushurl` and `pushInsteadOf` can send a push to other places than the URL the user is asked about.
   const targets = await git(runner, dir, ['remote', 'get-url', '--push', '--all', 'origin']);
   if (targets.code !== 0 || !targets.stdout.trim().split(/\r?\n/).every((t) => stripCredentials(t.trim()) === shown)) {
@@ -517,6 +528,19 @@ export async function planPush(runner: GitRunner, dir: string, branch: string, p
   if (!((await aheadBehind(runner, dir, base, branch))?.ahead ?? 0)) return no('not-ahead', `No commits ahead of ${base}`);
   const r = await git(runner, dir, ['rev-list', '--count', `refs/remotes/origin/${branch}..refs/heads/${branch}`]);
   return { ok: true, url: shown, slug, base, unpushed: r.code === 0 ? Number(r.stdout) : null };
+}
+
+/** Why `origin` is not ready for a pull request from `branch` into `base`, or null. Asks the remote; changes nothing. */
+export async function remoteProblem(runner: GitRunner, dir: string, branch: string, base: string): Promise<Refusal | null> {
+  const r = await git(runner, dir, ['ls-remote', '--heads', 'origin', branch, base]);
+  if (r.code !== 0) {
+    const said = errorText(r);
+    return no('unreachable', said ? `Could not reach origin: ${said}` : 'Could not reach origin');
+  }
+  // Exact names only: ls-remote patterns also match tails, such as refs/heads/foo/main.
+  const refs = new Set(r.stdout.split('\n').map((l) => l.split('\t')[1]));
+  if (!refs.has(`refs/heads/${branch}`)) return no('not-pushed', 'Push the branch first');
+  return refs.has(`refs/heads/${base}`) ? null : no('no-remote-base', `${base} isn't on GitHub yet: push it first`);
 }
 
 /** Pushes one local card branch to `origin`. Never forced: Git refuses when the remote branch has other commits. */

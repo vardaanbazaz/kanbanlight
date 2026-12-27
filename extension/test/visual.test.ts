@@ -47,10 +47,15 @@ test('sample: restore adds only what is missing, to the first column, within the
   await board.handle({ type: 'restoreSample' });
   assert.deepEqual(titles(board), [SAMPLE_TITLES[1], SAMPLE_TITLES[0], SAMPLE_TITLES[2]]);
   assert.deepEqual(board.data.cards.map((c) => columnOf(board, c)), ['To Do', 'Backlog', 'Backlog']);
-  assert.equal(board.notice?.text, 'Added 2 sample cards to Backlog.');
+  assert.equal(board.notice?.text, 'Added 2 sample cards');
   await board.handle({ type: 'restoreSample' });
   assert.equal(board.data.cards.length, 3);
-  assert.match(board.notice?.text ?? '', /already on the board/);
+  assert.equal(board.notice?.text, 'All sample cards are already on the board');
+  for (const [keep, text] of [[2, 'Added 1 sample card'], [0, 'Added 3 sample cards']] as const) {
+    board.data.cards = board.data.cards.filter((c) => SAMPLE_TITLES.indexOf(c.title as (typeof SAMPLE_TITLES)[number]) < keep);
+    await board.handle({ type: 'restoreSample' });
+    assert.equal(board.notice?.text, text);
+  }
   const [card] = board.data.cards;
   board.data.cards = Array.from({ length: 499 }, (_, i) => ({ ...card, id: `x${i}`, title: `Card ${i}` }));
   await board.handle({ type: 'restoreSample' });
@@ -112,6 +117,7 @@ test('overview: branches are read only while it is shown; stale means unmerged a
   let now = at + days14;
   const board = await load(dir, { now: () => now });
   const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.ahead, r.behind, r.stale]);
+  await board.handle({ type: 'section', section: 'overview' });
   assert.deepEqual(await rows(), [['kl/merged', 0, 0, false], ['kl/open', 1, 0, false]]);
   now += 1;
   assert.deepEqual(await rows(), [['kl/merged', 0, 0, false], ['kl/open', 1, 0, true]]);

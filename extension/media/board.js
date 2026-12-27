@@ -350,7 +350,7 @@
   function dropHint(card, col, base) {
     if (col.action === 'start') return card.startBranch === null ? col.actionText : 'Drop to start ' + card.startBranch;
     if (col.action === 'review') return 'Drop to review changes';
-    if (col.action === 'merge') return 'Drop to merge into ' + (base || 'main');
+    if (col.action === 'merge') return card.pr ? 'Drop to check the pull request' : 'Drop to merge into ' + (base || 'main');
     return 'No Git action';
   }
 
@@ -570,6 +570,8 @@
     if (state.notice) {
       noticeEl.textContent = state.notice.text;
       noticeEl.className = state.notice.kind;
+      const cardId = state.notice.openPr;
+      if (cardId) noticeEl.append(button('Open PR page', () => send({ type: 'openPr', cardId: cardId })));
     }
     renderBoard(state);
   }

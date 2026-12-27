@@ -1,15 +1,15 @@
 // Push and pull request. The remote is a local bare repository and `gh` is a stub first on PATH, so
 // nothing here reaches a network or the real `gh`.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Board, BoardDeps, parseMessage } from '../src/board';
+import { Board, BoardDeps, STORE_KEY, parseMessage } from '../src/board';
 import { allowed, git, pushBranch, stripCredentials } from '../src/git';
 import { gh, ghAllowed, parseRemote, prUrlIn } from '../src/github';
 import { Card, exportText, parseExport } from '../src/model';
-import { GIT, ROOT, addCard, colId, commitOn, g, load, memStore, repo, snapshot, stored, tmpDir } from './helpers';
+import { GIT, ROOT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
 
 const unix = { skip: process.platform === 'win32' && 'the stub programs are shell-style scripts' };
 const SLUG = 'someone/throwaway';
@@ -65,6 +65,7 @@ async function setup(more: Partial<BoardDeps> = {}, title = 'Fix login'): Promis
   g(bare, 'init', '-q', '--bare');
   g(dir, 'remote', 'add', 'origin', bare);
   commitOn(dir, B, 'b.txt');
+  g(dir, 'push', '-q', 'origin', 'main');
   const store = memStore();
   const asked: string[] = [];
   const board = await load(dir, { store, parseRemote: (u) => (u === bare ? SLUG : null), confirm: async (t) => !!asked.push(t), ...more });
@@ -72,7 +73,7 @@ async function setup(more: Partial<BoardDeps> = {}, title = 'Fix login'): Promis
   card.branch = B;
   card.columnId = colId(board, 'Review');
   script({ view: NONE, create: { stdout: URL + '\n' } });
-  return { dir, bare, board, card, store, asked, refs: () => g(bare, 'for-each-ref') };
+  return { dir, bare, board, card, store, asked, refs: () => g(bare, 'for-each-ref', 'refs/heads/kl') };
 }
 const push = (c: Case): Promise<void> => c.board.handle({ type: 'push', cardId: c.card.id });
 const createPr = (c: Case): Promise<void> => c.board.handle({ type: 'createPr', cardId: c.card.id });
@@ -415,9 +416,16 @@ test('openPr opens only a checked link; import drops a bad one', async () => {
   }
 });
 
-test('test-repo --remote sets origin only, and refuses the real project and bad names', unix, () => {
+test('test-repo --remote pushes main to the new origin, and refuses the real project and bad names', unix, () => {
   const tmp = tmpDir();
-  const run = (...args: string[]) => spawnSync(process.execPath, [join(__dirname, '../../scripts/test-repo.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } });
+  const bare = tmpDir();
+  g(bare, 'init', '-q', '--bare');
+  const config = join(tmpDir(), 'gitconfig');
+  // The script's GitHub URL leads to a local folder, so nothing here reaches a network.
+  const route = (to: string): void => writeFileSync(config, `[url "${to}"]\n\tinsteadOf = https://github.com/${SLUG}.git\n`);
+  route(bare);
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [join(__dirname, '../../scripts/test-repo.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, GIT_CONFIG_GLOBAL: config } });
   for (const name of ['me/kanbanlight', 'KanbanLight/x', 'me/my-KANBANLIGHT-test', 'me', 'me/', 'a/b/c', '-x/y', 'me/..', 'me/x.git', 'me/x y', 'me/$(id)', '']) {
     assert.equal(run('--remote', name).status, 1, name);
   }
@@ -425,8 +433,167 @@ test('test-repo --remote sets origin only, and refuses the real project and bad 
   assert.deepEqual(readdirSync(tmp), []);
   const r = run('--remote', SLUG);
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(r.stdout.startsWith(`Create this empty private repo first: gh repo create ${SLUG} --private\n`));
+  assert.ok(r.stdout.includes(`Pushed main to github.com/${SLUG}.`));
   const [made] = readdirSync(tmp);
   assert.equal(g(join(tmp, made), 'remote', 'get-url', 'origin').trim(), `https://github.com/${SLUG}.git`);
-  assert.equal(g(join(tmp, made), 'for-each-ref', 'refs/remotes'), '');
+  assert.equal(g(bare, 'rev-parse', 'main'), g(join(tmp, made), 'rev-parse', 'main'));
+
+  route(join(tmp, 'missing'));
+  const failed = run('--remote', SLUG);
+  assert.equal(failed.status, 1);
+  assert.ok(failed.stderr.includes(`gh repo create ${SLUG} --private`));
+  assert.equal(readdirSync(tmp).length, 2); // The test repo is kept.
+});
+
+test('allowlist: ls-remote only as --heads origin <card branch> <main or master>', async () => {
+  const dir = repo();
+  assert.ok(allowed(['ls-remote', '--heads', 'origin', 'kl/x', 'main']) && allowed(['ls-remote', '--heads', 'origin', 'kl/x', 'master']));
+  const bad = [
+    [], ['origin'], ['--heads', 'origin'], ['--heads', 'origin', 'kl/x'], ['--heads', 'origin', 'kl/x', 'dev'], ['--heads', 'origin', 'main', 'main'], ['--heads', 'origin', 'kl/*', 'main'],
+    ['--heads', 'upstream', 'kl/x', 'main'], ['--heads', 'https://example.invalid/r', 'kl/x', 'main'], ['--tags', 'origin', 'kl/x', 'main'], ['--heads', 'origin', 'kl/x', 'main', 'kl/y'],
+    ['--heads', '--upload-pack=x', 'kl/x', 'main'], ['--upload-pack=x', '--heads', 'origin', 'kl/x', 'main'], ['--heads', 'origin', 'refs/heads/kl/x', 'main'],
+  ];
+  for (const a of bad) {
+    assert.equal(allowed(['ls-remote', ...a]), false, a.join(' '));
+    await assert.rejects(git(GIT, dir, ['ls-remote', ...a]), /not allowed/, a.join(' '));
+  }
+});
+
+test('open PR asks origin first: a missing branch or base, or no answer, never reaches gh', unix, async () => {
+  const blocked = async (c: Case, text: RegExp): Promise<void> => {
+    script({ view: NONE, create: { stdout: URL } });
+    c.asked.length = 0;
+    await createPr(c);
+    assert.match(c.board.notice?.text ?? '', text);
+    assert.deepEqual([calls(), c.asked, c.card.pr], [[], [], null]);
+  };
+  const c = await setup();
+  await push(c);
+  g(c.bare, 'update-ref', '-d', `refs/heads/${B}`); // The local tracking ref still says it was pushed.
+  await blocked(c, /^Push the branch first$/);
+  await push(c);
+  const main = g(c.bare, 'rev-parse', 'main').trim();
+  g(c.bare, 'update-ref', '-d', 'refs/heads/main');
+  await blocked(c, /^main isn't on GitHub yet: push it first$/);
+  g(c.bare, 'update-ref', 'refs/heads/foo/main', main); // A tail match is not main.
+  await blocked(c, /^main isn't on GitHub yet/);
+  rmSync(c.bare, { recursive: true });
+  await blocked(c, /^Could not reach origin: /);
+  g(c.dir, 'remote', 'set-url', 'origin', 'https://me:s3cret@127.0.0.1:1/r.git');
+  await c.store.update(STORE_KEY, c.board.data);
+  const gone = await load(c.dir, { parseRemote: () => SLUG, store: c.store });
+  await gone.handle({ type: 'createPr', cardId: c.card.id });
+  assert.match(gone.notice?.text ?? '', /^Could not reach origin: /);
+  assert.doesNotMatch(gone.notice?.text ?? '', /s3cret/);
+  assert.ok((gone.notice?.text.length ?? 0) <= 'Could not reach origin: '.length + 300);
+  assert.deepEqual(calls(), []);
+
+  // The branch disappears while the question is open.
+  const late: Case = await setup({
+    confirm: async (t) => {
+      if (t.startsWith('Open a pull request')) g(late.bare, 'update-ref', '-d', `refs/heads/${B}`);
+      return true;
+    },
+  });
+  await push(late);
+  script({ view: NONE, create: { stdout: URL } });
+  await createPr(late);
+  assert.equal(late.board.notice?.text, 'Push the branch first');
+  assert.ok(!commands().includes('pr create'));
+  assert.equal(late.card.pr, null);
+});
+
+/** A card in Review that already has a pull request link. */
+async function linked(more: Partial<BoardDeps> = {}): Promise<Case & { toDone: () => Promise<void>; unchanged: () => void }> {
+  const c = await setup(more);
+  c.card.pr = URL;
+  script({});
+  const before = snapshot(c.dir);
+  return {
+    ...c,
+    toDone: () => move(c.board, c.card, 'Done'),
+    unchanged: () => {
+      assert.equal(snapshot(c.dir), before);
+      assert.deepEqual(c.asked, []);
+      assert.notEqual(c.board.activity.events.at(-1)?.type, 'merged');
+    },
+  };
+}
+const answer = (state: string, url = URL): { view: Reply } => ({ view: { stdout: JSON.stringify({ url, state }) } });
+
+test('Done with a PR link: only a merged pull request moves the card, and Git is never changed', unix, async () => {
+  for (const [state, column, text, openPr] of [
+    ['MERGED', 'Done', 'PR merged on GitHub. Run git pull on main to update.', false],
+    ['OPEN', 'Review', 'The pull request is still open on GitHub', true],
+    ['CLOSED', 'Review', 'The pull request was closed without being merged.', false],
+    ['DRAFT', 'Review', 'gh gave an answer that could not be read. Nothing was changed.', false],
+  ] as const) {
+    const c = await linked();
+    script(answer(state));
+    await c.toDone();
+    assert.equal(columnOf(c.board, c.card), column, state);
+    assert.equal(c.board.notice?.text, text);
+    assert.equal(c.board.notice?.openPr, openPr ? c.card.id : undefined);
+    assert.deepEqual(calls().map((x) => x.argv), [['auth', 'status'], ['pr', 'view', B, '--repo', SLUG, '--json', 'url,state']]);
+    c.unchanged();
+  }
+});
+
+test('Done with a PR link: every failure keeps the card and says why', unix, async () => {
+  const mismatch = "The saved pull request link does not match this branch's pull request";
+  for (const [plan, text] of [
+    [{ status: { code: 1 } }, /^Run gh auth login/],
+    [{ view: { code: 1, stderr: 'error connecting' } }, /^gh failed: error connecting$/],
+    [{ view: { stdout: 'not json' } }, /could not be read/],
+    [answer('MERGED', URL + '1'), new RegExp(`^${mismatch}$`)],
+    [{ view: NONE }, new RegExp(`^${mismatch}$`)],
+  ] as const) {
+    const c = await linked();
+    script(plan);
+    await c.toDone();
+    assert.match(c.board.notice?.text ?? '', text);
+    assert.equal(columnOf(c.board, c.card), 'Review');
+    c.unchanged();
+  }
+  const missing = await linked({ gitPath });
+  process.env.PATH = tmpDir();
+  try {
+    await missing.toDone();
+  } finally {
+    process.env.PATH = bin + delimiter + realPath;
+  }
+  assert.equal(missing.board.notice?.text, 'Install the GitHub CLI (gh)');
+  missing.unchanged();
+});
+
+test('Done with a PR link: untrusted, no GitHub remote and a merge in progress stop before gh', unix, async () => {
+  for (const [more, text] of [
+    [{ trusted: () => false }, /^Trust this folder/],
+    [{ parseRemote: () => null }, /no GitHub remote named origin/],
+  ] as const) {
+    const c = await linked(more);
+    await c.toDone();
+    assert.match(c.board.notice?.text ?? '', text);
+    assert.deepEqual(calls(), []);
+    c.unchanged();
+  }
+  const c = await linked();
+  g(c.dir, 'switch', '-q', 'main');
+  commitOn(c.dir, 'other', 'c.txt');
+  g(c.dir, 'switch', '-q', B);
+  g(c.dir, 'merge', '-q', '--no-ff', '--no-commit', 'other');
+  const during = snapshot(c.dir);
+  await c.toDone();
+  assert.match(c.board.notice?.text ?? '', /^A merge is in progress/);
+  assert.equal(snapshot(c.dir), during);
+  assert.equal(columnOf(c.board, c.card), 'Review');
+  assert.deepEqual(calls(), []);
+});
+
+test('Done without a PR link still merges locally', unix, async () => {
+  const c = await setup();
+  await move(c.board, c.card, 'Done');
+  assert.equal(columnOf(c.board, c.card), 'Done');
+  assert.equal(c.board.notice?.text, `Merged ${B} into main. The branch is kept.`);
+  assert.deepEqual(calls(), []);
 });

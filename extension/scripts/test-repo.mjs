@@ -1,6 +1,6 @@
 // Makes a throwaway repo to try the extension on. Git only ever runs inside repos this script made.
 //   npm run test-repo                    a new repo, with main holding a 5-line a.txt
-//   npm run test-repo -- --remote <o/r>  the same, with origin set to github.com/<o/r>; nothing is sent
+//   npm run test-repo -- --remote <o/r>  the same, with origin set to github.com/<o/r>, and main pushed there
 //   npm run test-repo -- diverge <repo>  commits a change to line 1 of a.txt on main, to force a conflict
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,9 +34,18 @@ if (mode === undefined || remote) {
   git(dir, 'commit', '-q', '-m', 'init');
   if (remote) {
     git(dir, 'remote', 'add', 'origin', `https://github.com/${target}.git`);
-    console.log(`Create this empty private repo first: gh repo create ${target} --private
-Then push main by hand, since a pull request needs it there: git -C "${dir}" push -u origin main
+    try {
+      // The script's one network call: a pull request needs main on GitHub. Never forced, and it never waits for a password.
+      execFileSync('git', ['-C', dir, 'push', '-u', 'origin', 'main'], { stdio: 'inherit', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      console.log(`Pushed main to github.com/${target}.
 `);
+    } catch {
+      process.exitCode = 1; // The repo is kept, so it can be used once the push works.
+      console.error(`Could not push main to github.com/${target}. If that repository does not exist yet:
+  gh repo create ${target} --private
+Then: git -C "${dir}" push -u origin main
+`);
+    }
   }
   console.log(`Repo: ${dir}
 

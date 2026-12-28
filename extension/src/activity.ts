@@ -125,6 +125,56 @@ export function describe(e: ActivityEvent): string {
   }
 }
 
+/** One event as a sidebar row has room for: the verb first, or how it ended when it did not succeed. */
+export function short(e: ActivityEvent): string {
+  switch (e.type) {
+    case 'cardCreated':
+      return `Added "${e.card}"`;
+    case 'cardRenamed':
+      return `Renamed "${e.to}"`;
+    case 'cardMoved':
+      return `Moved "${e.card}" to ${e.to}`;
+    case 'cardDeleted':
+      return `Deleted "${e.card}"`;
+    case 'columnAdded':
+      return `Added column ${e.column}`;
+    case 'columnRenamed':
+      return `Renamed column ${e.to}`;
+    case 'columnDeleted':
+      return `Deleted column ${e.column}`;
+    case 'branchCreated':
+      return `Created ${e.branch}`;
+    case 'branchSwitched':
+      return `Switched to ${e.branch}`;
+    case 'branchDeleted':
+      return `Deleted ${e.branch}`;
+    case 'committed':
+      return `Committed "${e.card}"`;
+    case 'merged':
+      return `Merged "${e.card}"`;
+    case 'mergeConflict':
+      return 'Failed: merge conflict';
+    case 'mergeFinished':
+      return `Finished merge${ofWhat(e)}`;
+    case 'mergeAborted':
+      return `Aborted merge${ofWhat(e)}`;
+    case 'pushed':
+      return `Pushed ${e.branch}`;
+    case 'prOpened':
+      return `Opened PR for "${e.card}"`;
+    case 'prMerged':
+      return `PR merged for "${e.card}"`;
+    case 'gitBlocked':
+      return `${result(e) === 'failed' ? 'Failed' : 'Blocked'}: ${e.reason}`;
+  }
+}
+
+/** ` of "Card"`, or the branch, or nothing: a merge started outside the board has neither. */
+function ofWhat(e: { branch: string; card: string }): string {
+  const what = e.card ? `"${e.card}"` : e.branch;
+  return what && ` of ${what}`;
+}
+
 /** "just now", "5 min ago", "3 h ago", "2 days ago". */
 export function ago(at: number, now: number): string {
   const s = Math.max(0, Math.round((now - at) / 1000));

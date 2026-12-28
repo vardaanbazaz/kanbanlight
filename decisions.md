@@ -4,6 +4,62 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-28: The sidebar has no Cards view
+- **Decision:** the Cards view, its texts and its menus are gone. The sidebar has Branches first, then Activity.
+- **Why:** after the 3a hand test the user saw that the sidebar Cards list repeated the board: the same cards in the same columns. Cards are more relevant in the editor, so the sidebar keeps Branches and Activity.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Branches rows show the card title
+- **Decision:** a row's label is the card's title and its description the branch name. A branch with no card shows its name only. Current, ahead and behind, merged and stale are in the tooltip.
+- **Why:** without the Cards view, a branch row must say which card it belongs to, and the branch name alone is long and gets cut off in a narrow sidebar.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Activity rows have short labels
+- **Decision:** a row starts with the verb, or with "Blocked:" or "Failed:" and the reason. The description is the time only, and the tooltip has the full text.
+- **Why:** in the narrow sidebar, rows started with the same words and were cut off before the useful part.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: "No branch yet" shows only where a card should have a branch
+- **Decision:** a card without a branch says so only in a column that starts work, reviews or merges. A card with a branch always shows it.
+- **Why:** it repeated on every card in Backlog and To Do, where no branch is expected.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: No status bar item
+- **Decision:** KanbanLight adds nothing to the status bar.
+- **Why:** it would need startup activation in every window. The Activity Bar icon is the entry point.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Open PR is dropped from the sidebar
+- **Decision:** the command `kanbanlight.openPr` and its inline button are gone.
+- **Why:** the board keeps the PR chip and Open PR, and dropping it saves menu states.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: New card is removed from the sidebar title bar
+- **Decision:** the Branches title bar has Open board and Settings. The palette command New Card stays; it adds the card to the first column and opens the board on the Board page.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Move to column is deferred
+- **Decision:** this phase adds no way to move a card from its dialog.
+- **Why:** it needs an optional column on `editCard`, because sending an edit and then a move is refused by the one-action-at-a-time rule, so it gets its own phase with its own tests.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** no keyboard way to move a card until then.
+- **Source:** made-now.
+
 ### 2026-12-27: The board page has a toolbar, a Review drawer and toasts
 - **Decision:** the left rail and the Branches and Activity pages are gone; the sidebar views replace them. A toolbar switches between Board, Overview and Settings. Filters and the steps are popovers. Review is a drawer on the right that stays closed for a card once closed. Notices are toasts: a plain ok one hides after 6 seconds, one with a button stays until dismissed.
 - Error toasts also stay, until dismissed or the next action, because they say what to do next and nothing else repeats it.
@@ -11,8 +67,8 @@ Some entries were written after the fact. They say so in **Source**. Where nobod
   - Closing the help counts as having seen it, so it does not open by itself again.
   - The page also remembers which notice was dismissed; otherwise every tab switch would show it again.
   - When the page kept by the tab and the one stored by the host differ, the host wins: Settings may have been opened from the sidebar while the tab was hidden.
-  - The page is rebuilt after a tab switch (`retainContextWhenHidden` is not used), so a commit message not yet sent is lost with it.
-- **Why:** Not recorded.
+  - The page is rebuilt after a tab switch (`retainContextWhenHidden` is not used), so a commit message not yet sent is lost with it. (Changed 2026-12-28: the page now keeps it; see `flow.md`.)
+- **Why:** stranger test #2 said the board looked like a text file, and five rows of controls pushed the columns about 40% down the page. One slim toolbar gives the columns the room.
 - **Alternatives considered:** Not recorded.
 - **Tradeoff accepted:** Not recorded.
 - **Source:** made-now.
@@ -25,9 +81,10 @@ Some entries were written after the fact. They say so in **Source**. Where nobod
 - **Source:** made-now.
 
 ### 2026-12-27: Cards, branches and activity are native views in the Activity Bar
+Cards view: superseded by "The sidebar has no Cards view".
 - **Decision:** a KanbanLight container holds three native views. Their nodes are built in `tree.ts` without `vscode`; their commands send the same validated messages as the page. Branches are read from Git only while that view is visible. The activity view shows the latest 200 events.
 - Choices made where the request left them open: in an untrusted folder the views show only a text, with a link to the board in Cards. A branch that is both current and stale shows the warning icon and says "current" in words. A notice from a sidebar action shows as a VS Code message when the panel cannot be seen.
-- **Why:** Not recorded.
+- **Why:** stranger test #2 said the extension opened like any text file, not its own space. An Activity Bar icon with native lists gives it its own space.
 - **Alternatives considered:** Not recorded.
 - **Tradeoff accepted:** Not recorded.
 - **Source:** made-now.
@@ -41,7 +98,7 @@ Some entries were written after the fact. They say so in **Source**. Where nobod
 
 ### 2026-12-27: A pull request merged on GitHub is an event of its own
 - **Decision:** `prMerged` is logged when a card reaches a merge column because its pull request is merged. The first merge of any kind collapses the steps. "Remove PR link" on a card clears the link without a question, because Open PR finds the pull request again.
-- **Why:** such a merge left no trace in the activity log, and the steps stayed open after it.
+- **Why:** the Phase 2 hand test showed that a card with a PR link merged locally left the PR open on GitHub, so such a card now moves to a merge column (Done) only when GitHub says its PR is merged. That move is not a local merge, and a squash merge leaves the local branch looking unmerged, so the activity log needs its own event for it, and the steps count it as a first merge.
 - **Alternatives considered:** Not recorded.
 - **Tradeoff accepted:** Not recorded.
 - **Source:** made-now.

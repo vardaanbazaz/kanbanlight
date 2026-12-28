@@ -433,10 +433,95 @@ test('Remove PR link shows only on a card with a link, and keeps the dialog and 
   dialog.close();
 });
 
-test('branch names and "No branch yet" are plain muted text, not code', () => {
-  update({});
-  expect([...document.querySelectorAll('#board .card .branch')].map((e) => [e.tagName, e.textContent])).toEqual([['SPAN', 'No branch yet'], ['SPAN', 'No branch yet'], ['SPAN', 'kl/tidy'], ['SPAN', 'kl/ship']]);
+test('"No branch yet" shows only where a branch is expected; a branch always shows, as plain text', () => {
+  const at = (['none', 'start', 'review', 'merge'] as const).map((action) => ({ id: action, name: action, action, actionText: '' }));
+  const cards = at.flatMap(({ id }) => [card(`${id}1`, 'With', { columnId: id, branch: `kl/${id}` }), card(`${id}2`, 'Without', { columnId: id })]);
+  update({ columns: at, cards });
+  const text = [...document.querySelectorAll('#board .card')].map((c) => [...c.querySelectorAll('.branch')].map((e) => [e.tagName, e.textContent]).flat());
+  const missing = ['SPAN', 'No branch yet'];
+  expect(text).toEqual([['SPAN', 'kl/none'], [], ['SPAN', 'kl/start'], missing, ['SPAN', 'kl/review'], missing, ['SPAN', 'kl/merge'], missing]);
   expect(document.querySelector('code')).toBeNull();
+});
+
+const files = [{ path: 'a.txt', tracked: true }, { path: 'b.txt', tracked: false }, { path: 'c.txt', tracked: true }];
+const inReview = { columns, cards: state.cards.map((c) => (c.id === 'a3' ? { ...c, columnId: 'c3' } : c)), review: { ...review, files, total: 3 } };
+const message = () => $<HTMLInputElement>('#review-message').value;
+const boxes = () => [...document.querySelectorAll<HTMLInputElement>('#review-files input')].map((b) => [b.dataset.path, b.checked]);
+/** Types a message, unticks a.txt and ticks b.txt. */
+function typeDraft(): void {
+  update(inReview);
+  set('#review-message', 'half a mess');
+  for (const i of [0, 1]) document.querySelectorAll<HTMLInputElement>('#review-files input')[i].click();
+}
+
+test('a half-typed commit message and the ticks survive a tab switch', () => {
+  typeDraft();
+  boot(saved, inReview);
+  expect([message(), boxes()]).toEqual(['half a mess', [['a.txt', false], ['b.txt', true], ['c.txt', true]]]);
+  // a.txt is gone, and d.txt and e.txt are new: they take the default.
+  const now = [files[1], files[2], { path: 'd.txt', tracked: true }, { path: 'e.txt', tracked: false }];
+  boot(saved, { ...inReview, review: { ...inReview.review, files: now } });
+  expect(boxes()).toEqual([['b.txt', true], ['c.txt', true], ['d.txt', true], ['e.txt', false]]);
+  boot(saved, { ...inReview, review: null }); // Another branch checked out for a while; the card is still in review.
+  update(inReview);
+  expect(message()).toBe('half a mess');
+});
+
+test('the kept message is dropped once committed, once its card leaves review, and when it is not valid', () => {
+  const fresh = ['', [['a.txt', true], ['b.txt', false], ['c.txt', true]]];
+  const submit = () => $('#review-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  typeDraft();
+  submit();
+  expect(latest()).toEqual({ type: 'commit', cardId: 'a3', paths: ['b.txt', 'c.txt'], message: 'half a mess' });
+  update({ ...inReview, noticeId: 1, notice: { kind: 'error', text: 'No' } });
+  expect(message()).toBe('half a mess'); // Refused, so it is kept.
+  submit();
+  const sentState = saved;
+  update({ ...inReview, noticeId: 2, notice: ok });
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(saved, inReview);
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(sentState, { ...inReview, noticeId: 2, notice: ok }); // The commit ended while another tab was shown.
+  expect(message()).toBe('');
+
+  boot(undefined);
+  typeDraft();
+  const typed = saved as { draft: { card: string; message: string; ticks: unknown[] } };
+  update({ columns }); // Moved out of review, then back.
+  update(inReview);
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(typed, { ...inReview, review: { ...inReview.review, cardId: 'a4' } });
+  expect(message()).toBe('');
+  const bad = [null, 'x', 7, { ...typed.draft, card: '../x' }, { ...typed.draft, message: 5 }, { ...typed.draft, message: 'x'.repeat(201) }, { ...typed.draft, ticks: 'x' }];
+  for (const draft of bad) {
+    boot({ ...typed, draft }, inReview);
+    expect([message(), boxes()], JSON.stringify(draft)).toEqual(fresh);
+  }
+  boot({ ...typed, draft: { ...typed.draft, ticks: [['a.txt', 'no'], 'b.txt', null, ['b.txt', true]] } }, inReview);
+  expect(boxes()).toEqual([['a.txt', true], ['b.txt', true], ['c.txt', true]]);
+});
+
+test('Filter and the help close on a click outside, but not on their own button; the Review drawer stays', () => {
+  const click = (sel: string) => {
+    $(sel).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    $(sel).click();
+  };
+  const open = () => ['#filters', '#help', '#review'].map((s) => !$(s).hidden);
+  update({ review });
+  click('#filter-toggle');
+  click('#filter-text');
+  expect(open()).toEqual([true, false, true]);
+  click('.column h2');
+  expect([...open(), $('#filter-toggle').getAttribute('aria-expanded')]).toEqual([false, false, true, 'false']);
+  click('#filter-toggle');
+  click('#filter-toggle');
+  expect(open()).toEqual([false, false, true]); // Closed once, not reopened.
+  click('#help-toggle');
+  click('#steps');
+  expect(open()).toEqual([false, true, true]);
+  const before = sent.length;
+  click('#title');
+  expect([open(), sent.slice(before)]).toEqual([[false, false, true], [{ type: 'steps', collapsed: true }]]);
 });
 
 test('the host can choose the page, but only one that exists', () => {

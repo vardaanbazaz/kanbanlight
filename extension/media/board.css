@@ -74,6 +74,7 @@ input[type="checkbox"] { min-height: 0; }
 .card .title { font-weight: 600; }
 body.busy .card { cursor: progress; opacity: 0.6; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-top: var(--s2); font-size: var(--small); }
+.chips:empty { display: none; }
 .chips .branch { font-family: var(--vscode-editor-font-family); color: var(--vscode-descriptionForeground); }
 .chips .here { font-weight: 600; color: var(--vscode-textLink-foreground); }
 .chip { padding: 0 var(--s2); font-size: var(--small); border: 1px solid var(--edge); border-left-width: 6px; border-radius: var(--radius); overflow-wrap: anywhere; }

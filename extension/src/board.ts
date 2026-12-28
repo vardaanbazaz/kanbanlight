@@ -151,7 +151,7 @@ export function panelTitle(section: Section): string {
 }
 
 /** The views in the Activity Bar container. */
-export const VIEWS = ['cards', 'branches', 'activity'] as const;
+export const VIEWS = ['branches', 'activity'] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /** What a native view is built from. Only what that view needs is read from Git. */
@@ -159,10 +159,7 @@ export interface ViewData {
   access: GitAccess;
   /** Null outside a repository, and for the Activity view, which asks Git nothing. */
   currentBranch: string | null;
-  columns: Column[];
-  labels: Label[];
-  cards: Array<Card & { overdue: boolean }>;
-  /** For the Branches view only; null for the others and outside a repository. */
+  /** For the Branches view only; null for Activity and outside a repository. */
   branches: { base: string | null; rows: BranchRow[] } | null;
   events: readonly ActivityEvent[];
   now: number;
@@ -516,17 +513,15 @@ export class Board {
     return (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
   }
 
-  /** What one native view shows. Activity runs no Git, Cards reads the current branch, only Branches reads branches. */
+  /** What one native view shows. Only Branches runs Git. */
   async viewData(view: ViewName): Promise<ViewData> {
     const { dir } = this.deps;
     const access = gitAccess(dir, this.git.trusted());
-    const current = dir && access === 'ok' && view !== 'activity' ? await currentBranch(this.git, dir) : null;
-    const base = dir && current !== null && view === 'branches' ? await defaultBranch(this.git, dir) : null;
+    const current = dir && access === 'ok' && view === 'branches' ? await currentBranch(this.git, dir) : null;
+    const base = dir && current !== null ? await defaultBranch(this.git, dir) : null;
     const now = this.now();
-    const branches = dir && current !== null && view === 'branches' ? { base, rows: await this.branchRows(dir, current, base, now) } : null;
-    const last = this.data.columns.at(-1)?.id;
-    const cards = this.data.cards.map((c) => ({ ...c, overdue: dueState(c.due, localDay(now), c.columnId === last).overdue }));
-    return { access, currentBranch: current, columns: this.data.columns, labels: this.data.labels, cards, branches, events: this.activity.events, now };
+    const branches = dir && current !== null ? { base, rows: await this.branchRows(dir, current, base, now) } : null;
+    return { access, currentBranch: current, branches, events: this.activity.events, now };
   }
 
   /**

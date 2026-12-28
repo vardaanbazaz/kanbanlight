@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Board, InboundMessage, OpenDoc, SECTIONS, Section, VIEWS, ViewName, panelTitle, parseMessage } from './board';
+import { Board, InboundMessage, OpenDoc, Section, VIEWS, ViewName, panelTitle, parseMessage } from './board';
 import { TreeNode, newCardMessage, nodeMessage, nodes, titleProblem, welcome } from './tree';
 
 // The parts of the built-in Git extension's API (extensions/git/src/api/git.d.ts) used here.
@@ -15,10 +15,10 @@ interface GitApi {
 type GitRepo = { state: { onDidChange: vscode.Event<void> } };
 
 let panel: vscode.WebviewPanel | undefined;
-/** The window's one Board, made on first need. The panel and the three views share it. */
+/** The window's one Board, made on first need. The panel and the two views share it. */
 let shared: Promise<Board> | undefined;
 let api: GitApi | undefined;
-/** Refreshes the three views. */
+/** Refreshes the two views. */
 let onBoard: () => void = () => undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -32,10 +32,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const changed = VIEWS.map((view) => addView(context, view, board));
   onBoard = () => changed.forEach((c) => c.fire());
   const command = (name: string, run: (...args: unknown[]) => Promise<void>): void => void context.subscriptions.push(vscode.commands.registerCommand(`kanbanlight.${name}`, run));
-  command('openBoard', async (page) => openBoard(context, await board(), SECTIONS.find((s) => s === page)));
+  command('openBoard', async () => openBoard(context, await board()));
   command('openSettings', async () => openBoard(context, await board(), 'settings'));
-  command('newCard', async () => newCard(await board()));
-  for (const type of ['switchBranch', 'deleteBranch', 'openPr'] as const) command(type, async (item) => act(await board(), nodeMessage(type, item)));
+  command('newCard', async () => newCard(context, await board()));
+  for (const type of ['switchBranch', 'deleteBranch'] as const) command(type, async (item) => act(await board(), nodeMessage(type, item)));
 }
 
 async function gitApi(): Promise<GitApi | undefined> {
@@ -86,8 +86,7 @@ function addView(context: vscode.ExtensionContext, view: ViewName, board: () => 
       onDidChangeTreeData: changed.event,
       getTreeItem: treeItem,
       getChildren: async (node) => {
-        if (node) return node.children;
-        if (hidden) return [];
+        if (node || hidden) return []; // No row has rows of its own.
         const data = await (await board()).viewData(view);
         await vscode.commands.executeCommand('setContext', `kanbanlight.${view}`, welcome(view, data));
         return nodes(view, data);
@@ -103,10 +102,9 @@ function addView(context: vscode.ExtensionContext, view: ViewName, board: () => 
 }
 
 function treeItem(n: TreeNode): vscode.TreeItem {
-  const item = new vscode.TreeItem(n.label, n.collapsed === 'expanded' ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+  const item = new vscode.TreeItem(n.label);
   Object.assign(item, { id: n.id, description: n.description, tooltip: n.tooltip, contextValue: n.contextValue });
   if (n.icon) item.iconPath = new vscode.ThemeIcon(n.icon.id, n.icon.color ? new vscode.ThemeColor(n.icon.color) : undefined);
-  if (n.command) item.command = { command: n.command.id, title: n.command.title, arguments: n.command.args };
   return item;
 }
 
@@ -121,9 +119,12 @@ async function act(board: Board, msg: InboundMessage | null): Promise<void> {
   board.notice = null; // Shown, so the panel does not show it again later.
 }
 
-async function newCard(board: Board): Promise<void> {
+/** Asks for a title, adds the card to the first column and shows it on the Board page. */
+async function newCard(context: vscode.ExtensionContext, board: Board): Promise<void> {
   const title = await vscode.window.showInputBox({ title: 'New card', prompt: `Title of a new card in ${board.data.columns[0].name}`, validateInput: titleProblem });
-  if (title !== undefined) await act(board, newCardMessage(title, board.data.columns));
+  if (title === undefined) return;
+  await act(board, newCardMessage(title, board.data.columns));
+  await openBoard(context, board, 'board');
 }
 
 /** Shows the panel, on `page` when one is given and otherwise on the page it showed last. */

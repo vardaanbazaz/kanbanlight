@@ -56,7 +56,6 @@
   const ticks = new Map(); // Path -> ticked, only for boxes the user changed.
   let reviewCard = null; // Card id the ticks and the typed message belong to.
   let reviewShown = ''; // The file list on screen, so an unrelated refresh does not rebuild it.
-  let committing = false;
   let waiting = false;
   let section = null; // The page shown. The host's stored one decides on the first state; the page owns it after that.
   let openMenu = null; // { menu, trigger } of the column menu that is open, if any.
@@ -65,7 +64,8 @@
   let reviewOpener = null; // Card id that opened the drawer, for the focus once it closes.
   let toastKey = ''; // The notice last looked at, so an unrelated refresh does not touch its toast.
   let toastTimer = 0;
-  // Kept by VS Code while another tab hides the page: filters, page, the card whose Review was closed, the notice dismissed.
+  // Kept by VS Code while another tab hides the page: filters, page, the card whose Review was closed, the notice dismissed,
+  // and for the card in review the message typed and the boxes changed (`sent`: the notice id its commit will have).
   const kept = readKept(vscode.getState());
 
   function el(tag, cls, text) {
@@ -86,8 +86,24 @@
       page: typeof o.page === 'string' && Object.hasOwn(views, o.page) ? o.page : null,
       closedReview: id(o.closedReview) || null,
       seen: Number.isSafeInteger(o.seen) ? o.seen : null,
+      draft: readDraft(o.draft, id),
     };
   }
+
+  /** Only the shape: renderReview checks the card and the paths against the first state. */
+  function readDraft(d, id) {
+    if (!d || !id(d.card) || typeof d.message !== 'string' || d.message.length > reviewMessage.maxLength || !Array.isArray(d.ticks)) return null;
+    const ticks = d.ticks.filter((t) => Array.isArray(t) && typeof t[0] === 'string' && typeof t[1] === 'boolean');
+    return { card: d.card, message: d.message, ticks, sent: Number.isSafeInteger(d.sent) ? d.sent : null };
+  }
+
+  function keepDraft(sent) {
+    kept.draft = { card: reviewCard, message: reviewMessage.value, ticks: Array.from(ticks), sent };
+    vscode.setState(kept);
+  }
+
+  /** After an edit. A commit that is still running stays marked as sent. */
+  const draftChanged = () => keepDraft(kept.draft && kept.draft.sent);
 
   function keep() {
     for (const k in filters) kept.filters[k] = filters[k].value;
@@ -575,17 +591,34 @@
     reviewOpener = null;
   }
 
+  /** Forgets the typed message and the ticks once they are committed, or their card is no longer in review. */
+  function checkDraft(state) {
+    const d = kept.draft;
+    if (!d) return;
+    const answered = d.sent !== null && !state.busy && state.noticeId >= d.sent;
+    const committed = answered && state.noticeId === d.sent && !!state.notice && state.notice.kind === 'ok';
+    // With another branch checked out, or during a merge, there is no Review, but the card can still be in review.
+    const inReview = () => state.cards.some((c) => c.id === d.card && state.columns.some((x) => x.id === c.columnId && x.action === 'review'));
+    if (committed || (state.review ? state.review.cardId !== d.card : !inReview())) {
+      kept.draft = null;
+      reviewCard = null; // So the next Review starts empty.
+    } else if (answered) d.sent = null;
+    else return;
+    vscode.setState(kept);
+  }
+
   function renderReview(state) {
     const r = state.review;
-    const committed = committing && !state.busy && !!state.notice && state.notice.kind === 'ok';
-    if (!state.busy) committing = false;
+    checkDraft(state);
     showReview(r);
     if (!r) return;
-    if (committed || r.cardId !== reviewCard) {
+    if (r.cardId !== reviewCard) {
       reviewCard = r.cardId;
       reviewShown = '';
-      reviewMessage.value = '';
+      const d = kept.draft;
+      reviewMessage.value = d ? d.message : '';
       ticks.clear();
+      for (const [path, on] of d ? d.ticks : []) if (r.files.some((f) => f.path === path)) ticks.set(path, on);
     }
     reviewTitle.textContent = 'Review: ' + r.title;
     const none = r.files.length === 0;
@@ -610,7 +643,10 @@
         box.type = 'checkbox';
         box.dataset.path = f.path;
         box.checked = ticks.has(f.path) ? ticks.get(f.path) : f.tracked;
-        box.addEventListener('change', () => ticks.set(f.path, box.checked));
+        box.addEventListener('change', () => {
+          ticks.set(f.path, box.checked);
+          draftChanged();
+        });
         label.append(box, el('span', '', f.path));
         const open = button(f.tracked ? 'Show changes' : 'Open new file', () => send({ type: 'openFile', path: f.path }));
         open.setAttribute('aria-label', open.textContent + ': ' + f.path);
@@ -682,7 +718,7 @@
       };
       const list = el('div', 'cards');
       list.dataset.list = id;
-      list.append(...visible.map((card) => cardNode(card, state)));
+      list.append(...visible.map((card) => cardNode(card, state, colData.action)));
       const add = button('Add card', () => cardDialog(null, id));
       add.classList.add('add-card');
       add.dataset.key = 'add-' + id;
@@ -708,7 +744,7 @@
     focusKey(focused);
   }
 
-  function cardNode(card, state) {
+  function cardNode(card, state, action) {
     const active = card.branch !== null && card.branch === state.currentBranch;
     const c = el('article', active ? 'card active' : 'card');
     c.draggable = true;
@@ -716,7 +752,8 @@
     c.dataset.key = 'card-' + card.id;
     const chips = el('div', 'chips');
     if (active) chips.append(el('span', 'here', 'Current branch'));
-    chips.append(el('span', 'branch', card.branch || 'No branch yet'), ...state.labels.filter((l) => card.labels.includes(l.id)).map(chip));
+    if (card.branch || action !== 'none') chips.append(el('span', 'branch', card.branch || 'No branch yet'));
+    chips.append(...state.labels.filter((l) => card.labels.includes(l.id)).map(chip));
     if (card.due) chips.append(el('span', card.overdue ? 'due overdue' : 'due', (card.overdue ? 'Overdue · due ' : 'Due ') + card.due));
     if (card.pr) {
       const pr = button(prName(card.pr), () => send({ type: 'openPr', cardId: card.id }), card.pr);
@@ -776,13 +813,18 @@
   for (const [id, type] of [['sample-dismiss', 'dismissSample'], ['restore-sample', 'restoreSample'], ['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
     document.getElementById(id).addEventListener('click', () => send({ type }));
   }
+  reviewMessage.addEventListener('input', draftChanged);
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!filled(reviewMessage.value)) return reviewMessage.focus();
     const paths = Array.from(reviewFiles.querySelectorAll('input:checked')).map((b) => b.dataset.path);
-    if (send({ type: 'commit', cardId: reviewCard, paths, message: reviewMessage.value }) !== false) committing = true;
+    if (send({ type: 'commit', cardId: reviewCard, paths, message: reviewMessage.value }) !== false) keepDraft(last.noticeId + 1);
   });
   document.addEventListener('click', () => closeMenu(false));
+  // On the press, not the click: selecting text in the search box may end outside the panel.
+  document.addEventListener('mousedown', (e) => {
+    for (const [name, p] of Object.entries(popovers)) if (!p.panel.contains(e.target) && !p.toggle.contains(e.target)) closePopover(name);
+  });
   dialog.addEventListener('close', () => {
     picker = null;
     if (!board.contains(document.activeElement)) focusKey(openerKey);

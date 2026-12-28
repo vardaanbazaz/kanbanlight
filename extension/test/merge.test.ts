@@ -7,7 +7,7 @@ import * as assert from 'node:assert/strict';
 import { Board, BoardDeps, MERGE_KEY, OpenDoc, STORE_KEY } from '../src/board';
 import { GitRunner, aheadBehind, allowed, cardBranches, changedFiles, commitPaths, deleteBranch, git, mergeBranch, startCard } from '../src/git';
 import { Card, parseMerge } from '../src/model';
-import { result } from '../src/activity';
+import { describe, result } from '../src/activity';
 import { GIT, ROOT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
 
 const BUSY = 'A merge is in progress. Finish or abort it first. Nothing was changed.';
@@ -537,13 +537,13 @@ test('branches: listed with their last commit; only a merged, not current one is
   assert.deepEqual((await cardBranches(GIT, dir)).map((b) => b.name), ['kl/open']);
 });
 
-test('branches page: rows, switch, and delete only from main; the card loses just its branch', async () => {
+test('branches: rows, switch, and delete only from main; the card loses just its branch', async () => {
   const asked: string[] = [];
   let answer = false;
   const { dir, board, card, store } = await setup((d) => commit(d, 'b.txt', 'new\n'), undefined, { confirm: async (t) => (asked.push(t), answer) });
   await board.handle({ type: 'section', section: 'board' });
-  assert.equal((await board.view()).branches, null); // Git is read for them only while the page or the Overview is shown.
-  await board.handle({ type: 'section', section: 'branches' });
+  assert.equal((await board.view()).branches, null); // Git is read for them only while the Overview is shown, or for the sidebar.
+  await board.handle({ type: 'section', section: 'overview' });
   g(dir, 'branch', 'kl/loose', 'main');
   const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);
   assert.deepEqual(await rows(), [
@@ -576,7 +576,7 @@ test('branches page: rows, switch, and delete only from main; the card loses jus
   assert.equal((JSON.parse(store.raw.get(STORE_KEY) as string) as { cards: Card[] }).cards[0].branch, null);
   assert.deepEqual(stored(store).at(-1), { type: 'branchDeleted', branch: 'kl/fix-login', card: 'Fix login' });
 
-  const log = (await board.view()).activity;
+  const log = board.activity.events.map((e) => ({ text: describe(e), result: result(e) })).reverse();
   assert.deepEqual([log[0].text, log[0].result], ['Branch kl/fix-login of "Fix login" deleted', 'done']);
   assert.equal(log.at(-1)?.result, null); // Creating the card ran no Git.
   assert.ok(log.some((e) => e.result === 'blocked' && /blocked: uncommitted changes/.test(e.text)));

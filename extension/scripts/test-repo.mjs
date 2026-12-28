@@ -56,7 +56,7 @@ code --extensionDevelopmentPath="${extension}" "${dir}"
 3. Conflict: on a new card, edit line 1 of a.txt, drag to Review, tick it and Commit.
 4. Then run: npm run test-repo -- diverge "${dir}"
 5. Drag that card to Done: the banner offers Finish merge and Abort merge.
-6. Branches page: switch to main to delete a merged branch.`);
+6. Branches view in the sidebar: switch to main to delete a merged branch.`);
 } else if (mode === 'diverge' && target) {
   const dir = realpathSync(target);
   if (dirname(dir) !== realpathSync(tmpdir()) || !basename(dir).startsWith(PREFIX)) fail(`${dir} is not a repo made by this script.`);

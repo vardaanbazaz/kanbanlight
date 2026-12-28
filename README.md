@@ -26,7 +26,9 @@ An optional Node.js CLI can send commands to an open board over a local WebSocke
 - **VS Code extension, board data** (in development, `extension/`): export, import and delete the board from its Settings page.
 - **VS Code extension, finding cards:** labels, due dates, search and filters.
 - **VS Code extension, GitHub:** push a card's branch and open its pull request, through the GitHub CLI (`gh`).
-- **VS Code extension, guidance:** sample cards, a steps strip, a hint of what each drop will do, and an Overview of branches and pull request links.
+- **VS Code extension, guidance:** sample cards, a short how-it-works panel, a hint of what each drop will do, and an Overview of branches and pull request links.
+- **VS Code extension, sidebar:** cards, branches and activity as native views in the Activity Bar.
+- **VS Code extension, layout:** a full-height board with a toolbar, a filter panel and a Review drawer, in your theme's colours.
 
 ---
 

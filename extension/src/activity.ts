@@ -23,6 +23,7 @@ const FIELDS = {
   branchDeleted: ['branch', 'card'],
   pushed: ['branch', 'card'],
   prOpened: ['branch', 'card'],
+  prMerged: ['branch', 'card'],
   gitBlocked: ['card', 'reason'],
 } as const;
 
@@ -62,7 +63,9 @@ export function parseActivity(raw: unknown): ActivityData | null {
 
 /** Block reasons that mean Git or gh itself ran and did not succeed. */
 const FAILED = ['git error', 'git took too long', 'gh error', 'pull request not confirmed'];
-const GIT_EVENTS: readonly EventType[] = ['branchCreated', 'branchSwitched', 'committed', 'merged', 'mergeFinished', 'mergeAborted', 'branchDeleted', 'pushed', 'prOpened'];
+const GIT_EVENTS: readonly EventType[] = ['branchCreated', 'branchSwitched', 'committed', 'merged', 'mergeFinished', 'mergeAborted', 'branchDeleted', 'pushed', 'prOpened', 'prMerged'];
+/** Events that mean a card's work reached the default branch. */
+export const MERGES: readonly EventType[] = ['merged', 'mergeFinished', 'prMerged'];
 export type Result = 'done' | 'blocked' | 'failed';
 
 /** How a Git event ended; null for events that ran no Git. A merge that stopped on a conflict did not succeed. */
@@ -115,6 +118,8 @@ export function describe(e: ActivityEvent): string {
       return `Branch ${e.branch} of "${e.card}" pushed`;
     case 'prOpened':
       return `Pull request opened from ${e.branch} for "${e.card}"`;
+    case 'prMerged':
+      return `Pull request from ${e.branch} for "${e.card}" merged on GitHub`;
     case 'gitBlocked':
       return `Git action${e.card ? ` for "${e.card}"` : ''} ${result(e)}: ${e.reason}`;
   }

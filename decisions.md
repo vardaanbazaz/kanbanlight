@@ -4,6 +4,48 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-27: The board page has a toolbar, a Review drawer and toasts
+- **Decision:** the left rail and the Branches and Activity pages are gone; the sidebar views replace them. A toolbar switches between Board, Overview and Settings. Filters and the steps are popovers. Review is a drawer on the right that stays closed for a card once closed. Notices are toasts: a plain ok one hides after 6 seconds, one with a button stays until dismissed.
+- Error toasts also stay, until dismissed or the next action, because they say what to do next and nothing else repeats it.
+- Choices made where the request left them open:
+  - Closing the help counts as having seen it, so it does not open by itself again.
+  - The page also remembers which notice was dismissed; otherwise every tab switch would show it again.
+  - When the page kept by the tab and the one stored by the host differ, the host wins: Settings may have been opened from the sidebar while the tab was hidden.
+  - The page is rebuilt after a tab switch (`retainContextWhenHidden` is not used), so a commit message not yet sent is lost with it.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: One shared board per window, and one action at a time
+- **Decision:** the panel and the sidebar views use one `Board`, created on first need. It tells listeners after every message and refresh. While an action runs, a second one from anywhere is refused with "Another KanbanLight action is running" and does not run later. Page and steps settings are not actions, so they are never refused.
+- **Why:** two boards would overwrite each other in workspace storage, and two Git actions at once could leave the repository and the cards out of step.
+- **Alternatives considered:** queueing the second action; rejected, because it would run later against a state the user has not seen.
+- **Tradeoff accepted:** the user has to repeat a refused action.
+- **Source:** made-now.
+
+### 2026-12-27: Cards, branches and activity are native views in the Activity Bar
+- **Decision:** a KanbanLight container holds three native views. Their nodes are built in `tree.ts` without `vscode`; their commands send the same validated messages as the page. Branches are read from Git only while that view is visible. The activity view shows the latest 200 events.
+- Choices made where the request left them open: in an untrusted folder the views show only a text, with a link to the board in Cards. A branch that is both current and stale shows the warning icon and says "current" in words. A notice from a sidebar action shows as a VS Code message when the panel cannot be seen.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-27: The page uses VS Code theme colours only
+- **Decision:** `board.css` and `board.js` contain no hex, `rgb()` or `hsl()` colour, not even as a fallback, and a test fails on any. Labels were already stored by colour name, so only the CSS changed: `--vscode-charts-*`, `--vscode-terminal-ansiCyan` for teal and `--vscode-descriptionForeground` for grey.
+- **Why:** the page then follows every theme, high contrast included.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** a label's exact shade depends on the theme.
+- **Source:** made-now.
+
+### 2026-12-27: A pull request merged on GitHub is an event of its own
+- **Decision:** `prMerged` is logged when a card reaches a merge column because its pull request is merged. The first merge of any kind collapses the steps. "Remove PR link" on a card clears the link without a question, because Open PR finds the pull request again.
+- **Why:** such a merge left no trace in the activity log, and the steps stayed open after it.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
 ### 2026-12-27: A card with a pull request is merged on GitHub, never locally
 - **Decision:** moving a card that has a PR link into a merge column runs no local merge. `gh pr view` must return the saved link: a merged pull request moves the card, an open or closed one does not. Cards without a PR link merge locally as before. Unsaved files in the repository block the move, as they block every other Git action.
 - **Why:** `main` is protected, so a local merge into `main` could not be pushed. The pull request on GitHub is the merge.

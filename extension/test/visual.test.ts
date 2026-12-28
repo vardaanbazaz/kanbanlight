@@ -1,8 +1,10 @@
 // The sample board, the steps strip, the branch names behind the drop hints, and the Overview's numbers.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Board, STORE_KEY, UI_KEY } from '../src/board';
-import { SAMPLE_TITLES, parseUi } from '../src/model';
+import { SAMPLE_TITLES, parseExport, parseUi } from '../src/model';
 import { addCard, columnOf, commitOn, g, load, memStore, move, repo } from './helpers';
 
 const titles = (b: Board): string[] => b.data.cards.map((c) => c.title);
@@ -123,4 +125,27 @@ test('overview: branches are read only while it is shown; stale means unmerged a
   assert.deepEqual(await rows(), [['kl/merged', 0, 0, false], ['kl/open', 1, 0, true]]);
   await board.handle({ type: 'section', section: 'board' });
   assert.equal(await rows(), undefined);
+});
+
+test('colours: board.css and board.js use theme variables only', () => {
+  const hard = /#[0-9a-f]{3,8}(?![\w-])|\b(?:rgb|hsl)a?\(/gi;
+  for (const bad of ['color: #fff;', 'var(--vscode-x, #3b7ddd)', '#3b7ddd80', 'rgb(1 2 3)', 'RGBA(1,2,3,0)', 'hsl(1 2% 3%)', "'#abc'"]) assert.ok(bad.match(hard), bad);
+  for (const f of ['board.css', 'board.js']) assert.deepEqual(readFileSync(join(__dirname, '../../media', f), 'utf8').match(hard), null, f);
+});
+
+test('label colours are stored by name: a file from before the theme colours still imports, and each name has a style', () => {
+  const css = readFileSync(join(__dirname, '../../media/board.css'), 'utf8');
+  const names = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'grey'];
+  const labels = names.map((color, i) => ({ id: `l${i}`, name: `Label ${i}`, color }));
+  const board = parseExport(JSON.stringify({ app: 'kanbanlight', schema: 2, board: { version: 2, columns: [{ id: 'c1', name: 'To Do', action: 'none' }], labels, cards: [] } }));
+  assert.ok(typeof board !== 'string');
+  assert.deepEqual(board.labels, labels);
+  for (const c of names) assert.match(css, new RegExp(`\\.chip\\.${c} \\{[^}]*var\\(--vscode-`), c);
+});
+
+test('page: every id the script looks up is in the markup, and the page is not kept alive while hidden', () => {
+  const read = (f: string): string => readFileSync(join(__dirname, '../..', f), 'utf8');
+  const host = read('src/extension.ts');
+  for (const [, id] of read('media/board.js').matchAll(/getElementById\('([^']+)'\)/g)) assert.ok(host.includes(`id="${id}"`), id);
+  assert.doesNotMatch(host, /retainContextWhenHidden/);
 });

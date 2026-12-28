@@ -1,8 +1,8 @@
 // Shared by the tests. Every repo is a throwaway one in a fresh folder under the system temp folder.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import * as assert from 'node:assert/strict';
 import { ActivityEvent } from '../src/activity';
 import { ACTIVITY_KEY, Board, BoardDeps, UI_KEY } from '../src/board';
@@ -22,6 +22,30 @@ Object.assign(process.env, {
   GIT_COMMITTER_EMAIL: 'test@example.invalid',
 });
 process.env.GIT_CEILING_DIRECTORIES = ROOT; // A non-repo folder can never resolve to a repo above it.
+process.env.GIT_ALLOW_PROTOCOL = 'file'; // Git itself refuses every remote that is not a local path.
+
+// `gh` is this stub unless a test puts its own first on PATH. The real one, and its sign-in, are out of reach.
+export const GH_BIN = join(ROOT, 'bin');
+mkdirSync(GH_BIN);
+writeFileSync(join(GH_BIN, 'gh'), '#!/bin/sh\necho "stub gh: not signed in" >&2\nexit 1\n', { mode: 0o755 });
+process.env.PATH = GH_BIN + delimiter + (process.env.PATH ?? '');
+process.env.GH_CONFIG_DIR = join(ROOT, 'gh-config');
+for (const k of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete process.env[k];
+
+const URL_FORM = /^[a-z][a-z0-9+.-]*:(\/\/|:)|^[^\s/=]+@[^\s/]+:/i;
+
+/** Throws unless every remote these Git arguments name or set is an absolute local path. */
+export function localOnly(args: readonly string[]): void {
+  const [command, ...a] = args;
+  const remotes: string[] = [];
+  if (command === 'remote' && ['add', 'set-url'].includes(a[0])) remotes.push(...a.slice(1).filter((v) => !v.startsWith('-')).slice(1));
+  if (command === 'config' && !a.some((v) => v.startsWith('--unset'))) {
+    const at = a.findIndex((v) => /^(remote\..+\.(push)?url|url\..*\.(push)?insteadof)$/i.test(v));
+    if (at >= 0) remotes.push(/^url\./i.test(a[at]) ? a[at].slice(4, a[at].lastIndexOf('.')) : a[at + 1], a[at + 1]);
+  }
+  for (const r of remotes) assert.ok(isAbsolute(r ?? ''), `tests use only local remotes, not ${r}`);
+  for (const v of args) assert.ok(!URL_FORM.test(v), `tests use only local remotes, not ${v}`);
+}
 
 export function tmpDir(): string {
   const dir = mkdtempSync(join(ROOT, 'case-'));
@@ -31,6 +55,7 @@ export function tmpDir(): string {
 
 export function g(dir: string, ...args: string[]): string {
   assert.ok(dir.startsWith(ROOT + '/'), 'tests run git only under ' + ROOT);
+  localOnly(args);
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
 }
 

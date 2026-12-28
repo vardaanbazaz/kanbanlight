@@ -3,7 +3,7 @@
 // directly.
 import { existsSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { ActivityData, ActivityEvent, EventFields, EventType, MERGES, ago, append, describe, parseActivity } from './activity';
+import { ActivityData, ActivityEvent, EventFields, EventType, MERGES, ago, append, parseActivity } from './activity';
 import {
   GitAccess,
   GitRunner,
@@ -25,6 +25,7 @@ import {
   finishMerge,
   gitAccess,
   githubOrigin,
+  history,
   mergeBranch,
   mergeHead,
   nameFiles,
@@ -76,6 +77,7 @@ import {
   sampleCard,
   uniqueBranch,
 } from './model';
+import { CardStats, CommitStats, cardStats, commitStats, parseLog } from './stats';
 
 export interface Notice {
   kind: 'ok' | 'error';
@@ -102,10 +104,15 @@ export interface BoardView {
   noticeId: number;
   busy: boolean;
   section: Section;
-  overview: Overview;
   stepsCollapsed: boolean;
-  /** Read only while the Overview is the page shown; null otherwise, or when there is no repository. */
-  branches: { base: string | null; rows: BranchRow[] } | null;
+  /** Charts 5 and 6 of the Overview. */
+  cardStats: CardStats;
+}
+
+/** The answer to `loadStats`: the Overview's Git charts, or why there are none. Never holds an email. */
+export interface StatsMessage {
+  type: 'stats';
+  git: CommitStats | { error: string };
 }
 
 /** `unknown` is a card with a branch while Git cannot be asked. */
@@ -165,14 +172,6 @@ export interface ViewData {
   now: number;
 }
 
-/** What the Overview shows: the card owning the current branch, card counts, the latest events. */
-export interface Overview {
-  currentCard: string | null;
-  counts: Array<{ column: string; count: number }>;
-  recent: Array<{ text: string; when: string }>;
-}
-
-export const RECENT = 10;
 const STALE_DAYS = 14;
 /** Conflicted files opened for the user when a merge stops; the notice names them. */
 const MAX_OPENED = 10;
@@ -237,7 +236,8 @@ export type InboundMessage =
   | { type: 'exportBoard' }
   | { type: 'importBoard' }
   | { type: 'deleteAll' }
-  | { type: 'section'; section: Section };
+  | { type: 'section'; section: Section }
+  | { type: 'loadStats'; refresh: boolean };
 
 type Check = (v: unknown) => boolean;
 const id: Check = (v) => typeof v === 'string' && ID.test(v);
@@ -288,6 +288,7 @@ const SHAPES: Record<InboundMessage['type'], Record<string, Check>> = {
   importBoard: {},
   deleteAll: {},
   section: { section: (v) => (SECTIONS as readonly unknown[]).includes(v) },
+  loadStats: { refresh: (v) => typeof v === 'boolean' },
 };
 
 /** Accepts only the message shapes above, within LIMITS. Anything else returns null. */
@@ -383,6 +384,8 @@ export interface BoardDeps {
   pickFile?: () => Promise<{ size: number; read: () => Promise<Uint8Array> } | null>;
   /** Tells the user something at once, outside the board's own notice, which belongs to the action still running. */
   tell?: (text: string) => void;
+  /** Git's `user.email`, to tell the user's own commits apart. Used here only; never sent to the page. */
+  userEmail?: () => Promise<string | null>;
   /** Milliseconds since the epoch; Date.now unless a test sets it. */
   now?: () => number;
 }
@@ -393,6 +396,7 @@ function freeBranch(title: string, taken: ReadonlySet<string>): string | null {
 }
 
 const GH_CACHE_MS = 30_000;
+const STATS_CACHE_MS = 60_000;
 export const BUSY = 'Another KanbanLight action is running';
 
 /** "1 card", "2 cards". */
@@ -413,6 +417,8 @@ export class Board {
   private merging: boolean | null = null;
   /** The last answer about `gh`, or the question still running, so refreshes share one. */
   private ghAsked: { at: number; problem: Promise<Refusal | null> } | null = null;
+  /** The last answer for the Git charts, or the read still running (`at` is null), which later requests share. */
+  private statsAsked: { at: number | null; git: Promise<StatsMessage['git']> } | null = null;
 
   private constructor(
     private readonly deps: BoardDeps,
@@ -482,8 +488,6 @@ export class Board {
     const startBranch = (c: Card): string | null => c.branch ?? (taken && freeBranch(c.title, taken));
     const today = localDay(now);
     const last = this.data.columns.at(-1)?.id;
-    const section = this.section();
-    const branches = dir && repo === 'repo' && section === 'overview' ? { base, rows: await this.branchRows(dir, branch, base, now) } : null;
     return {
       type: 'state',
       columns: this.data.columns.map((c) => ({ ...c, actionText: actionLine(c.action, repo, base) })),
@@ -497,20 +501,45 @@ export class Board {
       notice: this.notice,
       noticeId: this.actions,
       busy: this.busy,
-      section,
+      section: this.section(),
       stepsCollapsed: this.ui.stepsCollapsed,
-      branches,
-      overview: {
-        currentCard: this.data.cards.find((c) => c.branch !== null && c.branch === branch)?.title ?? null,
-        counts: this.data.columns.map((c) => ({ column: c.name, count: this.data.cards.filter((x) => x.columnId === c.id).length })),
-        recent: this.activity.events.slice(-RECENT).reverse().map((e) => ({ text: describe(e), when: ago(e.at, now) })),
-      },
+      cardStats: cardStats(this.activity.events, this.data.columns, now),
     };
   }
 
   private section(): Section {
     const stored = this.deps.store.get(SECTION_KEY);
     return (SECTIONS as readonly unknown[]).includes(stored) ? (stored as Section) : 'board';
+  }
+
+  /** The Overview's Git charts. Not an action: it changes nothing and runs beside one. `refresh` skips the kept answer. */
+  async stats(refresh: boolean): Promise<StatsMessage> {
+    const { dir } = this.deps;
+    const access = gitAccess(dir, this.git.trusted());
+    if (!dir || access === 'no-folder') return { type: 'stats', git: { error: 'Open a folder to see Git charts.' } };
+    if (access === 'untrusted') return { type: 'stats', git: { error: 'Git charts need a trusted folder.' } };
+    const kept = this.statsAsked;
+    if (!kept || (kept.at !== null && (refresh || this.now() - kept.at >= STATS_CACHE_MS))) {
+      const asked: NonNullable<typeof kept> = { at: null, git: this.readStats(dir) };
+      this.statsAsked = asked;
+      void asked.git.then(() => (asked.at = this.now()));
+    }
+    return { type: 'stats', git: await this.statsAsked!.git };
+  }
+
+  /** Never rejects. What Git printed is never shown: on a failure it could hold author emails. */
+  private async readStats(dir: string): Promise<StatsMessage['git']> {
+    const unread = { error: 'Git could not read the history.' };
+    try {
+      if ((await currentBranch(this.git, dir)) === null) return { error: 'This folder is not a Git repository.' };
+      const base = await defaultBranch(this.git, dir);
+      if (!base) return { error: 'No main or master branch to read' };
+      const [log, email] = await Promise.all([history(this.git, dir, base), this.deps.userEmail?.().catch(() => null)]);
+      if (log.timedOut) return { error: 'Git took too long to read the history.' };
+      return log.code === 0 ? commitStats(parseLog(log.stdout), email ?? null, this.now()) : unread;
+    } catch {
+      return unread; // Such as trust taken back meanwhile.
+    }
   }
 
   /** What one native view shows. Only Branches runs Git. */
@@ -592,7 +621,7 @@ export class Board {
       this.ui.stepsCollapsed = msg.collapsed;
       return this.saveUi();
     }
-    if (msg.type === 'ready') return;
+    if (msg.type === 'ready' || msg.type === 'loadStats') return; // The panel answers loadStats itself, through `stats`.
     if (this.busy) return this.deps.tell?.(BUSY);
     this.busy = true;
     this.actions++;
@@ -618,7 +647,7 @@ export class Board {
   }
 
   /** Returns true when the board changed and needs saving. */
-  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' | 'steps' }>): Promise<boolean> {
+  private async apply(m: Exclude<InboundMessage, { type: 'ready' | 'section' | 'steps' | 'loadStats' }>): Promise<boolean> {
     const d = this.data;
     const card = 'cardId' in m ? d.cards.find((c) => c.id === m.cardId) : undefined;
     const col = 'columnId' in m ? d.columns.find((c) => c.id === m.columnId) : undefined;

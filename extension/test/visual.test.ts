@@ -1,4 +1,4 @@
-// The sample board, the steps strip, the branch names behind the drop hints, and the Overview's numbers.
+// The sample board, the steps strip, the branch names behind the drop hints, and stale branches.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as assert from 'node:assert/strict';
@@ -110,7 +110,7 @@ test('drop hints: the branch named on each card is the one starting work then us
   assert.deepEqual((await names()).sort(), ['kl/fix-login-2', null].sort());
 });
 
-test('overview: branches are read only while it is shown; stale means unmerged and older than 14 days', async () => {
+test('branches: stale means unmerged and older than 14 days', async () => {
   const dir = repo();
   commitOn(dir, 'kl/open', 'b.txt');
   g(dir, 'branch', 'kl/merged', 'main');
@@ -118,13 +118,10 @@ test('overview: branches are read only while it is shown; stale means unmerged a
   const days14 = 14 * 86_400_000;
   let now = at + days14;
   const board = await load(dir, { now: () => now });
-  const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.ahead, r.behind, r.stale]);
-  await board.handle({ type: 'section', section: 'overview' });
+  const rows = async () => (await board.viewData('branches')).branches?.rows.map((r) => [r.name, r.ahead, r.behind, r.stale]);
   assert.deepEqual(await rows(), [['kl/merged', 0, 0, false], ['kl/open', 1, 0, false]]);
   now += 1;
   assert.deepEqual(await rows(), [['kl/merged', 0, 0, false], ['kl/open', 1, 0, true]]);
-  await board.handle({ type: 'section', section: 'board' });
-  assert.equal(await rows(), undefined);
 });
 
 test('colours: board.css and board.js use theme variables only', () => {

@@ -11,8 +11,9 @@ interface GitApi {
   repositories: GitRepo[];
   onDidOpenRepository: vscode.Event<GitRepo>;
   toGitUri(uri: vscode.Uri, ref: string): vscode.Uri;
+  getRepository(uri: vscode.Uri): GitRepo | null;
 }
-type GitRepo = { state: { onDidChange: vscode.Event<void> } };
+type GitRepo = { state: { onDidChange: vscode.Event<void> }; getConfig(key: string): Promise<string>; getGlobalConfig(key: string): Promise<string> };
 
 let panel: vscode.WebviewPanel | undefined;
 /** The window's one Board, made on first need. The panel and the two views share it. */
@@ -63,6 +64,7 @@ async function loadBoard(context: vscode.ExtensionContext): Promise<Board> {
     saveFile,
     pickFile,
     tell: (text) => void vscode.window.showInformationMessage(text),
+    userEmail,
   });
   if (board.notice && !panel) {
     void vscode.window.showErrorMessage(board.notice.text); // The saved board could not be read. The next action clears the notice.
@@ -166,7 +168,10 @@ async function openBoard(context: vscode.ExtensionContext, board: Board, page?: 
   const stop = board.onChange(() => void post());
   p.webview.onDidReceiveMessage(async (raw: unknown) => {
     const msg = parseMessage(raw);
-    if (msg) await board.handle(msg); // Tells `post` when it is done.
+    if (msg?.type === 'loadStats') {
+      const stats = await board.stats(msg.refresh);
+      if (!closed) await p.webview.postMessage(stats); // Its own message, so the board's state never waits for the history.
+    } else if (msg) await board.handle(msg); // Tells `post` when it is done.
     else await post(); // Anything not well formed is dropped; the page still gets the state back.
   });
   p.onDidChangeViewState(() => void post());
@@ -176,6 +181,15 @@ async function openBoard(context: vscode.ExtensionContext, board: Board, page?: 
     if (!board.busy) board.notice = null; // Seen already; a new panel starts without it.
     panel = undefined;
   });
+}
+
+/** Git's user.email for the open folder. `getConfig` reads only the repository's own settings, so the global ones come second. */
+async function userEmail(): Promise<string | null> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  const repo = folder && api?.getRepository(folder.uri);
+  if (!repo) return null;
+  const unset = (): string => ''; // Git exits with an error for a setting that is not there.
+  return (await repo.getConfig('user.email').catch(unset)) || (await repo.getGlobalConfig('user.email').catch(unset)) || null;
 }
 
 /** A modal the user answers with `button` or Cancel (Esc). */
@@ -301,8 +315,10 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </div>
 </main>
 <main id="overview" class="page" hidden>
-<p class="lede">Move a card and KanbanLight handles its Git branch.</p>
-<div id="overview-body"></div>
+<div class="head"><h2>Charts</h2><button id="stats-refresh" type="button" title="Read the Git history again">Refresh</button></div>
+<p class="muted">Charts 4 to 6 use this board's data only, on this computer.</p>
+<p id="stats-capped" class="muted" hidden>Showing the latest 20,000 commits.</p>
+<div id="charts"></div>
 </main>
 <main id="settings" class="page" hidden>
 <section>

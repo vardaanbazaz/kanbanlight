@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { ACTIVITY_KEY, ACTIVITY_UNREADABLE_KEY, Board, SECTION_KEY, STORE_KEY, UNREADABLE_KEY, parseMessage, unsavedInRepo, unsavedMessage } from '../src/board';
-import { ActivityEvent, MAX_EVENTS, ago, append } from '../src/activity';
+import { ActivityEvent, MAX_EVENTS, ago, append, describe } from '../src/activity';
 import { actionLine, uniqueBranch } from '../src/model';
 import { GitRunner, branchNameFor, currentBranch, defaultBranch, gitAccess, startCard } from '../src/git';
 import { GIT, addCard, colId, columnOf, commitOn, g, load, memStore, move, repo, snapshot, stored, tmpDir } from './helpers';
@@ -410,6 +410,8 @@ test('messages from the webview are validated', () => {
     { type: 'section', section: 'overview' },
     { type: 'section', section: 'board' },
     { type: 'section', section: 'settings' },
+    { type: 'loadStats', refresh: false },
+    { type: 'loadStats', refresh: true },
     { type: 'dismissSample' },
     { type: 'restoreSample' },
     { type: 'steps', collapsed: false },
@@ -468,6 +470,9 @@ test('messages from the webview are validated', () => {
     { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: Array(6).fill('a1'), due: null },
     { type: 'editCard', cardId: 'a1', title: 't', description: '', labels: 'a1', due: null },
     { type: 'deleteAll', confirmed: true },
+    { type: 'loadStats' },
+    { type: 'loadStats', refresh: 1 },
+    { type: 'loadStats', refresh: true, since: '1.year.ago' },
     { type: 'section', section: 'Overview' },
     { type: 'section', section: 1 },
     { type: 'section', section: 'branches' },
@@ -536,7 +541,7 @@ test('activity: blocked Git actions are recorded with a short reason and nothing
     { type: 'gitBlocked', card: 'Fix login', reason: 'unsaved files' },
     { type: 'gitBlocked', card: 'Fix login', reason: 'uncommitted changes' },
   ]);
-  assert.deepEqual((await none.view()).overview.recent[0].text, 'Git action for "x" blocked: no folder open');
+  assert.deepEqual(describe(none.activity.events.at(-1)!), 'Git action for "x" blocked: no folder open');
   assert.doesNotMatch(JSON.stringify(store.get(ACTIVITY_KEY)), /a\.txt/);
   await board.handle({ type: 'addColumn', name: 'n', action: 'none' }); // Not a Git action; refusals below are not recorded.
   await board.handle({ type: 'deleteColumn', columnId: colId(board, 'To Do') });
@@ -605,38 +610,7 @@ test('storage: a board saved before activity existed loads unchanged', async () 
   assert.equal(b.notice, null);
 });
 
-test('overview: current card, counts per column and the last 10 events newest first', async () => {
-  const dir = repo();
-  let t = 0;
-  const board = await load(dir, { now: () => t });
-  let v = await board.view();
-  assert.equal(v.section, 'board');
-  assert.equal(v.overview.currentCard, null);
-  assert.deepEqual(v.overview.recent, []);
-  const card = await addCard(board, 'Fix login');
-  for (let i = 0; i < 11; i++) await addCard(board, `Other ${i}`, 'Backlog');
-  t = 5 * 60_000;
-  await move(board, card, 'In Progress');
-  t = 5 * 60_000 + 3 * 3_600_000;
-  v = await board.view();
-  assert.equal(v.overview.currentCard, 'Fix login');
-  assert.deepEqual(v.overview.counts, [
-    { column: 'Backlog', count: 11 },
-    { column: 'To Do', count: 0 },
-    { column: 'In Progress', count: 1 },
-    { column: 'Review', count: 0 },
-    { column: 'Done', count: 0 },
-  ]);
-  assert.equal(v.overview.recent.length, 10);
-  assert.ok(!('activity' in v)); // The whole log goes to the sidebar only.
-  assert.deepEqual(v.overview.recent.slice(0, 3), [
-    { text: 'Card "Fix login" moved from To Do to In Progress', when: '3 h ago' },
-    { text: 'Branch kl/fix-login created for "Fix login"', when: '3 h ago' },
-    { text: 'Card "Other 10" added to Backlog', when: '3 h ago' },
-  ]);
-  assert.equal(v.overview.recent[9].text, 'Card "Other 3" added to Backlog');
-  g(dir, 'switch', '-q', 'main');
-  assert.equal((await board.view()).overview.currentCard, null);
+test('activity: how long ago, in words', () => {
   assert.deepEqual([ago(0, 59_000), ago(0, 60_000), ago(0, 86_400_000), ago(0, 3 * 86_400_000), ago(5, 0)], ['just now', '1 min ago', '1 day ago', '3 days ago', 'just now']);
 });
 
@@ -693,8 +667,7 @@ test('trust: an untrusted board runs no Git command, blocks Start work, and refr
   assert.equal(v.currentBranch, null);
   assert.equal(v.noBranch, 'Folder not trusted');
   assert.equal(v.columns.find((c) => c.name === 'In Progress')?.actionText, 'Needs a trusted folder');
-  assert.equal(v.overview.counts.find((c) => c.column === 'To Do')?.count, 1); // The Overview still works.
-  assert.match(v.overview.recent[0].text, /blocked: folder not trusted/);
+  assert.match(describe(board.activity.events.at(-1)!), /blocked: folder not trusted/);
   assert.equal(existsSync(calls), false, 'no git command ran');
   assert.equal(snapshot(dir), before);
   trusted = true; // What onDidGrantWorkspaceTrust reports; the next view reads Git again.

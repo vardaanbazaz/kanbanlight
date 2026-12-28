@@ -14,6 +14,8 @@ const BASE_REF = /^refs\/heads\/(main|master)$/;
 const STATUS_FILES = ['--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'];
 const UNMERGED = ['--no-ext-diff', '--no-textconv', '--no-relative', '--name-only', '--diff-filter=U', '-z'];
 const LAST_COMMIT = ['-1', '--no-show-signature', '--format=%ct%x00%s'];
+/** The commits behind the Overview's charts. MAX_COMMITS in stats.ts is the same 20,000. */
+const HISTORY = ['--no-show-signature', '--no-merges', '--since=6.months.ago', '--max-count=20000', '--format=%at%x00%aN%x00%aE'];
 
 const same = (a: readonly string[], ...want: string[]): boolean => a.length === want.length && want.every((w, i) => a[i] === w);
 const isCardRef = (r: string): boolean => r.startsWith('refs/heads/') && CARD_BRANCH.test(r.slice(11));
@@ -55,7 +57,8 @@ export function allowed([command, ...a]: readonly string[]): boolean {
     case 'diff':
       return same(a, ...UNMERGED);
     case 'log':
-      return a.length === 4 && same(a.slice(0, 3), ...LAST_COMMIT) && isCardRef(a[3]);
+      if (a.length === 4) return same(a.slice(0, 3), ...LAST_COMMIT) && isCardRef(a[3]);
+      return a.length === 6 && same(a.slice(0, 5), ...HISTORY) && ['refs/heads/main', 'refs/heads/master'].includes(a[5]);
     case 'push':
       return a.length === 3 && same(a.slice(0, 2), '-u', 'origin') && CARD_BRANCH.test(a[2]);
     case 'ls-remote':
@@ -130,7 +133,7 @@ export function branchNameFor(title: string): string | null {
 export interface GitRunner {
   path: string;
   trusted: () => boolean;
-  /** Time limit for commit, merge and push, which may run hooks and signing. 60 seconds unless a test sets it. */
+  /** Time limit for commit, merge and push (60 seconds: they may run hooks and signing) and for the history (30). Set only by tests. */
   slowMs?: number;
 }
 
@@ -176,7 +179,8 @@ export function git(runner: GitRunner, cwd: string, args: string[]): Promise<Run
   if (slow) Object.assign(env, { GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' });
   // Literal pathspecs: a file named `*.txt` or `:/` means that file only, never a pattern.
   else Object.assign(env, { LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '1' });
-  const timeout = slow ? (runner.slowMs ?? 60_000) : args[0] === 'ls-remote' ? 30_000 : 10_000;
+  const history = args[0] === 'log' && args.includes('--no-merges');
+  const timeout = slow ? (runner.slowMs ?? 60_000) : history ? (runner.slowMs ?? 30_000) : args[0] === 'ls-remote' ? 30_000 : 10_000;
   return run(runner.path, ['--no-optional-locks', ...args], { cwd, env, timeout });
 }
 
@@ -225,6 +229,11 @@ export async function defaultBranch(runner: GitRunner, dir: string): Promise<str
     if (await branchExists(runner, dir, name)) return name;
   }
   return null;
+}
+
+/** Up to six months of commits on `base` (main or master), without merges, for `stats.ts:parseLog`. */
+export function history(runner: GitRunner, dir: string, base: string): Promise<RunOut> {
+  return git(runner, dir, ['log', ...HISTORY, `refs/heads/${base}`]);
 }
 
 /** Refusal when tracked files have staged or unstaged changes, else null. Untracked files do not count. */

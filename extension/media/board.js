@@ -18,7 +18,9 @@
   const views = { board: document.getElementById('board-view'), overview: document.getElementById('overview'), settings: document.getElementById('settings') };
   const toasts = { ok: document.getElementById('toast-ok'), error: document.getElementById('toast-error') };
   const TOAST_MS = 6000;
-  const overviewBody = document.getElementById('overview-body');
+  const chartsEl = document.getElementById('charts');
+  const cappedEl = document.getElementById('stats-capped');
+  let gitStats = null; // The Git charts' numbers or error; null while the host reads them.
   const mergeEl = document.getElementById('merge');
   const mergeText = document.getElementById('merge-text');
   const reviewEl = document.getElementById('review');
@@ -119,13 +121,8 @@
 
   /** The icon of a column action. The words beside it say the same, so it is hidden from screen readers. */
   function icon(action) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('class', 'icon ' + action);
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', ICONS[action]);
-    svg.append(path);
+    const svg = svgEl('svg', { viewBox: '0 0 16 16', class: 'icon ' + action, 'aria-hidden': 'true' });
+    svg.append(svgEl('path', { d: ICONS[action] }));
     return svg;
   }
 
@@ -351,6 +348,7 @@
     boardTools.hidden = name !== 'board';
     kept.page = name;
     vscode.setState(kept);
+    if (name === 'overview') loadStats(false);
     if (remember) vscode.postMessage({ type: 'section', section: name }); // Not a board change, so not send().
   }
 
@@ -453,75 +451,217 @@
     sampleEl.hidden = !samples;
   }
 
-  /** Overview: every card branch against the default branch, the stale ones, and the cards with a pull request link. */
-  function overviewLists(state) {
-    const parts = [];
-    const add = (heading, items, none) => {
-      parts.push(el('h2', '', heading));
-      if (items.length === 0) return parts.push(el('p', 'muted', none));
-      const list = el('ul', 'events');
-      for (const [text, end] of items) {
-        const li = el('li');
-        li.append(el('span', 'what', text), typeof end === 'string' ? el('span', 'when', end) : end);
-        list.append(li);
-      }
-      parts.push(list);
-    };
-    const data = state.branches;
-    const rows = data ? data.rows : [];
-    const missing = data ? null : state.noBranch === null ? 'Loading…' : state.noBranch;
-    add('Branches', rows.map((b) => [b.name, compared(b, data.base)]), missing || 'No kl/ branches yet.');
-    add('Stale branches', rows.filter((b) => b.stale).map((b) => [b.name, 'last commit ' + b.when]), missing || 'None. A branch is stale when it is not merged and its last commit is older than 14 days.');
-    const linked = state.cards.filter((c) => c.pr);
-    add('Cards with a PR link', linked.map((c) => [c.title, button('PR link #' + c.pr.slice(c.pr.lastIndexOf('/') + 1), () => send({ type: 'openPr', cardId: c.id }), c.pr)]), 'None.');
-    return parts;
+  function svgEl(tag, attrs, text) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    return e;
   }
 
-  function compared(b, base) {
-    return b.ahead === null ? 'No main or master branch' : b.ahead + ' ahead, ' + b.behind + ' behind ' + base + ' · ' + (b.ahead === 0 ? 'merged' : 'not merged');
+  /** A mark with its hover text. `hit` is the area that shows it, larger than a small bar. */
+  function mark(title, hit, ...marks) {
+    const g = svgEl('g', {});
+    g.append(svgEl('title', {}, title), svgEl('rect', { ...hit, class: 'hit' }), ...marks);
+    return g;
   }
 
-  function renderOverview(state) {
-    const o = state.overview;
-    const parts = [];
-    const samples = state.cards.some((c) => c.sample);
-    if (state.cards.length === 0 || samples) {
-      const empty = el('div', 'empty');
-      const open = button('Open Board', () => {
-        show('board', true);
-        pageButtons[0].focus();
-      });
-      const start = state.columns.find((c) => c.action === 'start');
-      const eg = start ? ', such as ' + start.name : '';
-      empty.append(el('p', '', samples ? 'Sample cards are waiting in Board. Each title says what to do.' : 'No cards yet. Add a card in Board, then drag it into a column that starts work' + eg + '.'), open);
-      parts.push(empty);
+  const plural = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
+  const sum = (rows) => rows.reduce((n, r) => n + r.count, 0);
+  const most = (rows) => rows.reduce((a, b) => (b.count > a.count ? b : a));
+
+  /** A name cut to what its place in the drawing holds. Wide characters, such as Chinese ones, count twice. */
+  function fit(text, room) {
+    let out = '';
+    for (const ch of text) {
+      room -= ch > '\u2e7f' ? 2 : 1;
+      if (room < 0) return out + '…';
+      out += ch;
     }
-    const facts = el('dl', 'facts');
-    facts.append(el('dt', '', 'Current branch'), el('dd', '', state.currentBranch === null ? state.noBranch : state.currentBranch));
-    facts.append(el('dt', '', 'Card'), el('dd', '', o.currentCard === null ? 'No card owns this branch' : o.currentCard));
-    parts.push(facts);
+    return out;
+  }
+
+  /** The first day of every fifth week, under the drawing. `x` gives the middle of week i. */
+  function weekLabels(labels, x, y) {
+    return labels.flatMap((text, i) => (i % 5 === 0 ? [svgEl('text', { x: x(i), y, class: 'axis middle' }, text)] : []));
+  }
+
+  function weekBars(rows, noun) {
+    const max = most(rows).count;
+    const x = (i) => 36 + i * 23;
+    const parts = [
+      svgEl('path', { d: 'M32 14H632M32 134H632', class: 'grid' }),
+      svgEl('text', { x: 28, y: 18, class: 'axis end' }, String(max)),
+      svgEl('text', { x: 28, y: 138, class: 'axis end' }, '0'),
+    ];
+    rows.forEach((r, i) => {
+      const h = (120 * r.count) / max;
+      const bar = r.count ? [svgEl('rect', { x: x(i), y: 134 - h, width: 17, height: h, rx: 2, class: 'bar' })] : [];
+      parts.push(mark('Week of ' + r.label + ': ' + plural(r.count, noun), { x: x(i) - 3, y: 14, width: 23, height: 120 }, ...bar));
+    });
+    return { height: 156, parts: [...parts, ...weekLabels(rows.map((r) => r.label), (i) => x(i) + 8, 152)] };
+  }
+
+  function nameBars(rows, noun) {
+    const max = most(rows).count;
+    const parts = rows.flatMap((r, i) => {
+      const y = i * 24;
+      const w = (410 * r.count) / max;
+      const bar = r.count ? [svgEl('rect', { x: 170, y: y + 4, width: w, height: 16, rx: 2, class: 'bar' })] : [];
+      const name = svgEl('text', { x: 162, y: y + 16, class: r.you ? 'name end you' : 'name end' }, fit(r.label, 22));
+      const value = svgEl('text', { x: 176 + w, y: y + 16, class: 'axis' }, String(r.count));
+      return [mark(r.label + ': ' + plural(r.count, noun), { x: 0, y, width: 640, height: 24 }, name, ...bar, value)];
+    });
+    return { height: rows.length * 24, parts };
+  }
+
+  function dayGrid(days, weeks) {
+    const at = (i) => 36 + i * 23;
+    const parts = ['Mon', 'Wed', 'Fri', 'Sun'].map((d, i) => svgEl('text', { x: 30, y: 15 + i * 46, class: 'axis end' }, d));
+    days.forEach((d, i) => {
+      const cell = svgEl('rect', { x: at(Math.floor(i / 7)), y: 1 + (i % 7) * 23, width: 19, height: 19, class: 'cell level' + d.level });
+      cell.append(svgEl('title', {}, d.label + ': ' + plural(d.count, 'commit')));
+      parts.push(cell);
+    });
+    parts.push(...weekLabels(weeks.map((w) => w.label), (i) => at(i) + 9, 176));
+    parts.push(svgEl('text', { x: 482, y: 204, class: 'axis end' }, 'Less'), svgEl('text', { x: 610, y: 204, class: 'axis' }, 'More'));
+    for (let level = 0; level < 5; level++) parts.push(svgEl('rect', { x: 490 + level * 23, y: 190, width: 19, height: 19, class: 'cell level' + level }));
+    return { height: 211, parts };
+  }
+
+  const LAST_EVENTS = 'Based on the last 1,000 events.';
+  const NO_COMMITS = 'No commits in the last 6 months';
+  /**
+   * The six charts. `git`: drawn from the answer to loadStats, else from the state. `make` returns a sentence when
+   * there is nothing to draw, else the summary, the drawing, the table (its head, then its rows) and lines under it.
+   */
+  const CHARTS = [
+    {
+      title: 'Commits per week',
+      git: true,
+      make: (g) =>
+        g.total === 0 ? NO_COMMITS : {
+          summary: plural(g.total, 'commit') + ' in 26 weeks, ' + g.weeks[25].count + ' this week. Most: ' + most(g.weeks).count + ' in the week of ' + most(g.weeks).label + '.',
+          drawing: weekBars(g.weeks, 'commit'),
+          table: [['Week of', 'Commits'], ...g.weeks.map((w) => [w.label, w.count])],
+        },
+    },
+    {
+      title: 'Commits by author',
+      git: true,
+      make: (g) => {
+        if (g.total === 0) return NO_COMMITS;
+        const top = most(g.authors);
+        const you = g.authors.find((a) => a.you);
+        return {
+          summary: (you ? 'You made ' + you.count + ' of ' : top.label + ' made ' + top.count + ' of ') + plural(g.total, 'commit') + ' in 26 weeks.',
+          drawing: nameBars(g.authors, 'commit'),
+          table: [['Author', 'Commits'], ...g.authors.map((a) => [a.label, a.count])],
+        };
+      },
+    },
+    {
+      title: 'Activity',
+      git: true,
+      make: (g) => {
+        if (g.total === 0) return NO_COMMITS;
+        const active = g.days.filter((d) => d.count > 0);
+        return {
+          summary: 'Commits on ' + plural(active.length, 'day') + ' in 26 weeks. Busiest: ' + most(active).label + ' with ' + plural(most(active).count, 'commit') + '.',
+          drawing: dayGrid(g.days, g.weeks),
+          table: [['Day', 'Commits'], ...active.map((d) => [d.label, d.count])],
+        };
+      },
+    },
+    {
+      title: 'Cards per column',
+      make: (s) => {
+        if (s.cards.length === 0) return 'No cards on the board yet';
+        const rows = s.columns.map((c) => ({ label: c.name, count: s.cards.filter((x) => x.columnId === c.id).length }));
+        return {
+          summary: plural(s.cards.length, 'card') + ' in ' + plural(rows.length, 'column') + '. Most: ' + most(rows).label + ' with ' + most(rows).count + '.',
+          drawing: nameBars(rows, 'card'),
+          table: [['Column', 'Cards'], ...rows.map((r) => [r.label, r.count])],
+        };
+      },
+    },
+    {
+      title: 'Time from In Progress to Done',
+      make: ({ cardStats: c }) =>
+        c.median === null ? (sum(c.weeks) ? 'No finished card with a known start' : 'No finished cards yet') : {
+          summary: 'Median time ' + c.median + ', from ' + plural(c.timed, 'finished card') + '.',
+          drawing: { height: 72, parts: [svgEl('text', { x: 0, y: 36, class: 'figure' }, c.median), svgEl('text', { x: 0, y: 62, class: 'axis' }, 'median of ' + plural(c.timed, 'card') + ' (n = ' + c.timed + ')')] },
+          table: [['Card, latest first', 'Time'], ...c.times.map((t) => [t.title, t.time])],
+          notes: [LAST_EVENTS, 'Columns are matched by their current name.', 'Matched by card title.'],
+        },
+    },
+    {
+      title: 'Cards finished per week',
+      make: ({ cardStats: { weeks } }) =>
+        sum(weeks) === 0 ? 'No finished cards in the last 26 weeks' : {
+          summary: plural(sum(weeks), 'card') + ' finished in 26 weeks, ' + weeks[25].count + ' this week.',
+          drawing: weekBars(weeks, 'finished card'),
+          table: [['Week of', 'Finished cards'], ...weeks.map((w) => [w.label, w.count])],
+          notes: [LAST_EVENTS],
+        },
+    },
+  ].map((c, i) => {
+    const box = el('section');
+    const figure = el('figure');
+    box.append(el('h3', '', i + 1 + '. ' + c.title), figure);
+    chartsEl.append(box);
+    return { ...c, figure, shown: '', open: false };
+  });
+
+  function chartTable([head, ...rows]) {
     const table = el('table', 'counts');
-    const head = el('tr');
-    head.append(el('th', '', 'Column'), el('th', 'num', 'Cards'));
-    table.append(el('caption', '', 'Cards per column'), el('thead'), el('tbody'));
-    table.tHead.append(head);
-    for (const row of o.counts) {
+    const line = (tag, cells) => {
       const tr = el('tr');
-      tr.append(el('td', '', row.column), el('td', 'num', String(row.count)));
-      table.tBodies[0].append(tr);
+      tr.append(...cells.map((v, i) => el(tag, i ? 'num' : '', String(v))));
+      return tr;
+    };
+    table.append(el('thead'), el('tbody'));
+    table.tHead.append(line('th', head));
+    for (const th of table.tHead.rows[0].cells) th.scope = 'col';
+    table.tBodies[0].append(...rows.map((r) => line('td', r)));
+    return table;
+  }
+
+  function chartParts(c, made) {
+    if (typeof made === 'string') return [el('p', 'muted', made)];
+    const { summary, drawing, table, notes = [] } = made;
+    const svg = svgEl('svg', { viewBox: '0 0 640 ' + drawing.height, role: 'img', 'aria-label': summary, class: 'chart' });
+    svg.append(...drawing.parts);
+    const wrap = el('div', 'chart-wrap');
+    wrap.append(svg);
+    const details = el('details');
+    details.append(el('summary', '', 'Show as table'), chartTable(table));
+    details.open = c.open;
+    return [el('figcaption', '', summary), wrap, ...notes.map((n) => el('p', 'muted', n)), details];
+  }
+
+  /** Redraws only the charts whose data changed, so a refresh of the board leaves open tables and the focus alone. */
+  function renderOverview(state) {
+    cappedEl.hidden = !gitStats || !gitStats.capped;
+    for (const c of CHARTS) {
+      if (!c.git && !state) continue;
+      const data = c.git ? gitStats : { cards: state.cards.map((x) => ({ columnId: x.columnId })), columns: state.columns, cardStats: state.cardStats };
+      const key = JSON.stringify(data);
+      if (key === c.shown) continue;
+      c.shown = key;
+      const old = c.figure.querySelector('details');
+      if (old) c.open = old.open;
+      const focused = !!old && old.contains(document.activeElement);
+      c.figure.replaceChildren(...chartParts(c, data === null ? 'Loading Git history…' : data.error || c.make(data)));
+      const summary = c.figure.querySelector('summary');
+      if (focused && summary) summary.focus();
     }
-    parts.push(table, ...overviewLists(state), el('h2', '', 'Recent activity'));
-    if (o.recent.length === 0) parts.push(el('p', 'muted', 'Nothing recorded yet.'));
-    else {
-      const list = el('ol', 'events');
-      for (const e of o.recent) {
-        const li = el('li');
-        li.append(el('span', '', e.text), el('span', 'when', e.when));
-        list.append(li);
-      }
-      parts.push(list);
-    }
-    overviewBody.replaceChildren(...parts);
+  }
+
+  /** Asks the host for the Git charts. Not a board change, so not send(). */
+  function loadStats(refresh) {
+    gitStats = null;
+    renderOverview(last);
+    vscode.postMessage({ type: 'loadStats', refresh });
   }
 
   function renderMerge(m) {
@@ -663,6 +803,8 @@
       if (section !== state.section) show(state.section, false);
       for (const k of ['text', 'due', 'branch']) filters[k].value = kept.filters[k];
     }
+    // Another repository state, such as a folder trusted meanwhile, makes the Git charts out of date.
+    if (last && section === 'overview' && (last.noBranch !== state.noBranch || last.base !== state.base)) loadStats(true);
     renderOverview(state);
     renderMerge(state.merge);
     renderReview(state);
@@ -813,6 +955,9 @@
   for (const [id, type] of [['sample-dismiss', 'dismissSample'], ['restore-sample', 'restoreSample'], ['export-board', 'exportBoard'], ['import-board', 'importBoard'], ['delete-all', 'deleteAll']]) {
     document.getElementById(id).addEventListener('click', () => send({ type }));
   }
+  document.getElementById('stats-refresh').addEventListener('click', () => {
+    if (gitStats) loadStats(true); // Else one is on its way.
+  });
   reviewMessage.addEventListener('input', draftChanged);
   reviewForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -844,6 +989,10 @@
   });
   window.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'state') render(e.data);
+    if (e.data && e.data.type === 'stats') {
+      gitStats = e.data.git;
+      renderOverview(last);
+    }
     if (e.data && e.data.type === 'show' && Object.hasOwn(views, e.data.section)) show(e.data.section, false); // Opened from the sidebar.
   });
   if (kept.page) show(kept.page, false); // At once, without waiting for the host.

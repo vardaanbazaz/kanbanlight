@@ -4,6 +4,55 @@ Newest first. Each entry records what was decided, the reason given at the time,
 
 Some entries were written after the fact. They say so in **Source**. Where nobody wrote a reason down, the entry says "Not recorded"; reasons are never reconstructed.
 
+### 2026-12-28: The Overview is a page of six charts
+- **Decision:** the Overview shows six charts and nothing else: commits per week, commits by author, activity, cards per column, time from In Progress to Done, and cards finished per week. The current branch, the branch lists, the pull request links and the recent activity are gone from it. The charts are hand-drawn SVG in theme colours, each with a summary and a table.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: One new Git command, a six-month log of the default branch
+- **Decision:** the allowlist gains `git log --no-show-signature --no-merges --since=6.months.ago --max-count=20000 --format=%at%x00%aN%x00%aE` on `refs/heads/main` or `refs/heads/master`, in that exact form. It has 30 seconds, runs only when the Overview asks, and its result is kept for 60 seconds. Refresh skips the kept result, but a read still running is shared.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Author emails stay in the extension host
+- **Decision:** emails are used only to find the user's own commits ("You"). The page gets numbers and display names. A name that is itself an email loses its domain, and a Git failure shows a fixed sentence, because Git's output could hold emails.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: The user's email is also read from the global Git settings
+- **Decision:** `userEmail` asks the Git extension's `getConfig('user.email')` first, then its `getGlobalConfig('user.email')`.
+- **Why:** in VS Code 1.149.1 `getConfig` reads only the repository's own settings, so a user with only a global email would have no "You" bar.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: A finished card is one move into a merge column
+- **Decision:** both card charts count `cardMoved` into a merge column from any other column, not `merged`, `mergeFinished` or `prMerged`. A card finished twice counts twice.
+- **Why:** every way of finishing logs exactly one such move, next to different other events, so each finish is counted once.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: Card times are matched by title and column name
+- **Decision:** the log is not changed. A column name counts with the action that column has now; a move into a column that no longer exists, or whose name two columns with different actions share, is skipped. Deleting a card forgets its start, so a later card with the same title starts anew.
+- **Why:** the log holds card titles and column names, not ids.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
+### 2026-12-28: At most 12 author bars, with You and Bots always shown
+- **Decision:** past 12, the authors with the fewest commits become one "Other authors (N)" bar, which is the twelfth. "You" and "Bots" are never folded into it.
+- **Why:** Not recorded.
+- **Alternatives considered:** Not recorded.
+- **Tradeoff accepted:** Not recorded.
+- **Source:** made-now.
+
 ### 2026-12-28: The sidebar has no Cards view
 - **Decision:** the Cards view, its texts and its menus are gone. The sidebar has Branches first, then Activity.
 - **Why:** after the 3a hand test the user saw that the sidebar Cards list repeated the board: the same cards in the same columns. Cards are more relevant in the editor, so the sidebar keeps Branches and Activity.

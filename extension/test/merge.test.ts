@@ -541,11 +541,8 @@ test('branches: rows, switch, and delete only from main; the card loses just its
   const asked: string[] = [];
   let answer = false;
   const { dir, board, card, store } = await setup((d) => commit(d, 'b.txt', 'new\n'), undefined, { confirm: async (t) => (asked.push(t), answer) });
-  await board.handle({ type: 'section', section: 'board' });
-  assert.equal((await board.view()).branches, null); // Git is read for them only while the Overview is shown, or for the sidebar.
-  await board.handle({ type: 'section', section: 'overview' });
   g(dir, 'branch', 'kl/loose', 'main');
-  const rows = async () => (await board.view()).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);
+  const rows = async () => (await board.viewData('branches')).branches?.rows.map((r) => [r.name, r.card, r.ahead, r.behind, r.current, r.subject]);
   assert.deepEqual(await rows(), [
     ['kl/fix-login', 'Fix login', 1, 0, true, 'change b.txt'],
     ['kl/loose', null, 0, 0, false, 'init'],
@@ -603,6 +600,21 @@ test('test-repo script: a new repo each time; diverge makes a conflict without t
   assert.equal(g(dir, 'worktree', 'list').trim().split('\n').length, 1);
   const r = await mergeBranch(GIT, dir, 'kl/x', async () => {});
   assert.equal(!r.ok && r.reason, 'conflict');
+});
+
+test('test-repo script: history makes commits by three authors over months, one of them the repo user', async () => {
+  const script = join(__dirname, '../../scripts/test-repo.mjs');
+  const out = execFileSync(process.execPath, [script, 'history'], { encoding: 'utf8', env: { ...process.env, TMPDIR: ROOT }, stdio: 'pipe' });
+  const dir = /^Repo: (.+)$/m.exec(out)?.[1] ?? '';
+  assert.ok(dir.startsWith(ROOT + '/kl-test-'));
+  assert.match(out, /^7\. Charts: /m);
+  const userEmail = async (): Promise<string> => g(dir, 'config', '--local', 'user.email').trim();
+  const { git: s } = await (await load(dir, { userEmail })).stats(false);
+  assert.ok(!('error' in s));
+  assert.equal(s.total, 43); // The usual first commit, and 42 more.
+  assert.deepEqual(s.authors.map((a) => a.label).sort(), ['Ben Ito', 'Bots', 'Test', 'You']);
+  assert.ok(s.weeks.filter((w) => w.count > 0).length >= 13);
+  assert.equal(new Set(s.days.map((d) => d.level)).size, 5); // Every step of the grid shows.
 });
 
 test('merge record: storage is validated like the board', () => {

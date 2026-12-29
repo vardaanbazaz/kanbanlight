@@ -113,7 +113,8 @@ body.busy .card { cursor: progress; opacity: 0.6; }
 .toast button { flex: none; }
 
 /* Overview and Settings */
-.page { flex: 1; width: 100%; max-width: 672px; min-height: 0; padding: var(--s4); overflow-y: auto; }
+/* The page fills the tab, so its scrollbar is at the tab's edge. The side padding centres the content, 672px at most. */
+.page { flex: 1; width: 100%; min-height: 0; padding: var(--s4) max(var(--s4), calc((100% - 672px) / 2)); overflow-y: auto; }
 .page h2 { margin: var(--s4) 0 var(--s1); font-size: var(--base); }
 .page .head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .page .head h2 { margin: 0; }

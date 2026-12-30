@@ -18,7 +18,7 @@ h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 h1, h2, h3 { font-size: var(--large); font-weight: 600; overflow-wrap: anywhere; }
 :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-.muted, .when { color: var(--vscode-descriptionForeground); }
+.muted { color: var(--vscode-descriptionForeground); }
 .error { color: var(--vscode-errorForeground); }
 .error:empty { display: none; }
 
@@ -74,6 +74,7 @@ input[type="checkbox"] { min-height: 0; }
 .card .title { font-weight: 600; }
 body.busy .card { cursor: progress; opacity: 0.6; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-top: var(--s2); font-size: var(--small); }
+.chips:empty { display: none; }
 .chips .branch { font-family: var(--vscode-editor-font-family); color: var(--vscode-descriptionForeground); }
 .chips .here { font-weight: 600; color: var(--vscode-textLink-foreground); }
 .chip { padding: 0 var(--s2); font-size: var(--small); border: 1px solid var(--edge); border-left-width: 6px; border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -112,21 +113,40 @@ body.busy .card { cursor: progress; opacity: 0.6; }
 .toast button { flex: none; }
 
 /* Overview and Settings */
-.page { flex: 1; width: 100%; max-width: 672px; min-height: 0; padding: var(--s4); overflow-y: auto; }
+/* The page fills the tab, so its scrollbar is at the tab's edge. The side padding centres the content, 672px at most. */
+.page { flex: 1; width: 100%; min-height: 0; padding: var(--s4) max(var(--s4), calc((100% - 672px) / 2)); overflow-y: auto; }
 .page h2 { margin: var(--s4) 0 var(--s1); font-size: var(--base); }
-.lede { margin-bottom: var(--s3); }
-.empty { margin-bottom: var(--s3); padding: var(--s3); border: 1px dashed var(--edge); border-radius: var(--radius); }
-.empty p { margin-bottom: var(--s2); }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--s1) var(--s4); margin: 0 0 var(--s3); }
-.facts dt { color: var(--vscode-descriptionForeground); }
-.facts dd { margin: 0; font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+.page .head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.page .head h2 { margin: 0; }
 .counts { min-width: 240px; border-collapse: collapse; }
-.counts caption { padding-bottom: var(--s1); font-weight: 600; text-align: left; }
 .counts th, .counts td { padding: var(--s1) var(--s3) var(--s1) 0; font-weight: normal; text-align: left; border-bottom: 1px solid var(--edge); }
 .counts .num { text-align: right; font-variant-numeric: tabular-nums; }
-.events li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s1) 0; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
-.events .what { flex: 1; }
-.events .when { font-size: var(--small); }
+.counts td:first-child { overflow-wrap: anywhere; }
+
+/* Charts. The drawings scale down with the page to a point, then scroll. */
+#charts section { margin-top: var(--s4); padding-top: var(--s4); border-top: 1px solid var(--edge); }
+#charts h3 { margin-bottom: var(--s2); font-size: var(--base); }
+figure { margin: 0; }
+figcaption { margin-bottom: var(--s2); overflow-wrap: anywhere; }
+figure p { font-size: var(--small); }
+details { margin-top: var(--s2); }
+summary { cursor: pointer; }
+.chart-wrap { overflow-x: auto; }
+.chart { display: block; width: 100%; min-width: 480px; height: auto; font-family: var(--vscode-font-family); font-size: 12px; }
+.chart text { fill: var(--vscode-foreground); }
+.chart .axis { fill: var(--vscode-descriptionForeground); }
+.chart .end { text-anchor: end; }
+.chart .middle { text-anchor: middle; }
+.chart .you { font-weight: 700; }
+.chart .figure { font-size: 34px; font-weight: 600; }
+.chart .hit { fill: transparent; }
+.chart .bar { fill: var(--vscode-charts-blue); stroke: var(--vscode-contrastBorder, transparent); }
+.chart .grid { fill: none; stroke: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-charts-lines))); }
+.chart .cell { fill: var(--vscode-charts-green); stroke: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-charts-lines))); }
+.chart .level0 { fill: transparent; }
+.chart .level1 { fill-opacity: 0.25; }
+.chart .level2 { fill-opacity: 0.5; }
+.chart .level3 { fill-opacity: 0.75; }
 #settings section { padding-bottom: var(--s4); border-bottom: 1px solid var(--edge); }
 #settings p { margin-bottom: var(--s2); }
 .label-rows li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s1) 0; }

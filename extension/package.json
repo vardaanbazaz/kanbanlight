@@ -35,9 +35,7 @@
       },
       {
         "command": "kanbanlight.newCard",
-        "title": "KanbanLight: New Card",
-        "shortTitle": "New card",
-        "icon": "$(add)"
+        "title": "KanbanLight: New Card"
       },
       {
         "command": "kanbanlight.openSettings",
@@ -56,12 +54,6 @@
         "title": "KanbanLight: Delete Branch",
         "shortTitle": "Delete",
         "icon": "$(trash)"
-      },
-      {
-        "command": "kanbanlight.openPr",
-        "title": "KanbanLight: Open Pull Request",
-        "shortTitle": "Open pull request",
-        "icon": "$(git-pull-request)"
       }
     ],
     "viewsContainers": {
@@ -76,11 +68,6 @@
     "views": {
       "kanbanlight": [
         {
-          "id": "kanbanlight.cards",
-          "name": "Cards",
-          "icon": "media/activity-bar.svg"
-        },
-        {
           "id": "kanbanlight.branches",
           "name": "Branches",
           "icon": "media/activity-bar.svg"
@@ -94,28 +81,13 @@
     },
     "viewsWelcome": [
       {
-        "view": "kanbanlight.cards",
-        "contents": "Open a folder to use KanbanLight.\n[Open Folder](command:vscode.openFolder)",
-        "when": "kanbanlight.cards == 'no-folder'"
-      },
-      {
-        "view": "kanbanlight.cards",
-        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)\nYour cards are still on the board.\n[Open board](command:kanbanlight.openBoard)",
-        "when": "kanbanlight.cards == 'untrusted'"
-      },
-      {
-        "view": "kanbanlight.cards",
-        "contents": "No cards yet.\n[New card](command:kanbanlight.newCard)",
-        "when": "kanbanlight.cards == 'empty'"
-      },
-      {
         "view": "kanbanlight.branches",
         "contents": "Open a folder to use KanbanLight.\n[Open Folder](command:vscode.openFolder)",
         "when": "kanbanlight.branches == 'no-folder'"
       },
       {
         "view": "kanbanlight.branches",
-        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)",
+        "contents": "This folder is not trusted, so KanbanLight runs no Git commands here.\n[Manage Workspace Trust](command:workbench.trust.manage)\nYour cards are still on the board.\n[Open board](command:kanbanlight.openBoard)",
         "when": "kanbanlight.branches == 'untrusted'"
       },
       {
@@ -125,7 +97,7 @@
       },
       {
         "view": "kanbanlight.branches",
-        "contents": "No kl/ branches yet. A card gets its branch when it starts work.",
+        "contents": "No kl/ branches yet. Your cards are on the board, and a card gets its branch when it starts work.\n[Open board](command:kanbanlight.openBoard)",
         "when": "kanbanlight.branches == 'empty'"
       },
       {
@@ -153,27 +125,18 @@
         {
           "command": "kanbanlight.deleteBranch",
           "when": "false"
-        },
-        {
-          "command": "kanbanlight.openPr",
-          "when": "false"
         }
       ],
       "view/title": [
         {
-          "command": "kanbanlight.newCard",
-          "when": "view == kanbanlight.cards",
+          "command": "kanbanlight.openBoard",
+          "when": "view == kanbanlight.branches",
           "group": "navigation@1"
         },
         {
-          "command": "kanbanlight.openBoard",
-          "when": "view == kanbanlight.cards",
-          "group": "navigation@2"
-        },
-        {
           "command": "kanbanlight.openSettings",
-          "when": "view == kanbanlight.cards",
-          "group": "navigation@3"
+          "when": "view == kanbanlight.branches",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -186,11 +149,6 @@
           "command": "kanbanlight.deleteBranch",
           "when": "view == kanbanlight.branches && viewItem == branch.deletable",
           "group": "inline@2"
-        },
-        {
-          "command": "kanbanlight.openPr",
-          "when": "view == kanbanlight.cards && viewItem == card.pr",
-          "group": "inline@1"
         }
       ]
     }

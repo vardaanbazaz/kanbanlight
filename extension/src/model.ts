@@ -244,7 +244,7 @@ export function uniqueBranch(base: string, taken: ReadonlySet<string>): string {
 /** What the board knows about Git for the open folder. Only 'repo' means Git ran and found a repository. */
 export type RepoState = 'no-folder' | 'untrusted' | 'not-repo' | 'repo';
 
-/** Why there is no current branch, as the header and Overview say it. */
+/** Why there is no current branch, as the header says it. */
 export const NO_BRANCH: Record<Exclude<RepoState, 'repo'>, string> = {
   'no-folder': 'No folder open',
   untrusted: 'Folder not trusted',

@@ -539,6 +539,9 @@ test('Done with a PR link: only a merged pull request moves the card, and Git is
     assert.equal(columnOf(c.board, c.card), column, state);
     const merged = stored(c.store).filter((e) => e.type === 'prMerged');
     assert.deepEqual(merged, state === 'MERGED' ? [{ type: 'prMerged', branch: B, card: 'Fix login' }] : []);
+    const finished = (await c.board.view()).cardStats.weeks.reduce((n, w) => n + w.count, 0);
+    assert.equal(finished, state === 'MERGED' ? 1 : 0); // `prMerged` and `cardMoved` are one finish.
+    if (state === 'MERGED') assert.deepEqual(stored(c.store).slice(-2).map((e) => e.type), ['prMerged', 'cardMoved']);
     assert.equal(c.board.notice?.text, text);
     assert.equal(c.board.notice?.openPr, openPr ? c.card.id : undefined);
     assert.deepEqual(calls().map((x) => x.argv), [['auth', 'status'], ['pr', 'view', B, '--repo', SLUG, '--json', 'url,state']]);

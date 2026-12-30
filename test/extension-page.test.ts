@@ -21,6 +21,8 @@ const card = (id: string, title: string, more: object = {}) => ({
   startBranch: null,
   ...more,
 });
+/** 26 weeks, with counts for the last ones. */
+const weeks = (...last: number[]) => Array.from({ length: 26 }, (_, i) => ({ label: `W${i + 1}`, count: last[i - 26 + last.length] ?? 0 }));
 const state = {
   type: 'state',
   columns: [
@@ -43,9 +45,8 @@ const state = {
   notice: null,
   busy: false,
   section: 'board',
-  overview: { currentCard: null, counts: [], recent: [] },
   noticeId: 0,
-  branches: null,
+  cardStats: { weeks: weeks(), median: null as string | null, timed: 0, times: [] as object[] },
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T;
@@ -204,7 +205,6 @@ test('the sample line shows only with sample cards', () => {
   expect($('#sample').hidden).toBe(true);
   update({ stepsCollapsed: true, cards: [card('s1', 'Try me', { sample: true })] });
   expect($('#sample').hidden).toBe(false);
-  expect($('#overview-body .empty').textContent).toBe('Sample cards are waiting in Board. Each title says what to do.Open Board');
   $('#sample-dismiss').click();
   expect(latest()).toEqual({ type: 'dismissSample' });
   update({});
@@ -246,19 +246,96 @@ test('while a card is dragged, the column under it says what the drop does', () 
   expect([...document.querySelectorAll('.column .action svg')].map((i) => i.getAttribute('class'))).toEqual(['icon none', 'icon start', 'icon review', 'icon merge', 'icon none']);
 });
 
-test('the Overview lists branches, stale ones and PR links', () => {
-  const row = (name: string, more: object) => ({ name, card: null, ahead: 2, behind: 1, subject: 's', when: '15 days ago', stale: false, current: false, ...more });
-  const pr = 'https://github.com/o/r/pull/12';
-  update({ cards: [card('a1', 'Fix login', { pr })], branches: { base: 'main', rows: [row('kl/old', { stale: true }), row('kl/done', { ahead: 0 })] } });
-  const after = (heading: string) => [...document.querySelectorAll('#overview-body h2')].find((h) => h.textContent === heading)!.nextElementSibling!;
-  const items = (heading: string) => [...after(heading).children].map((li) => [...li.children].map((c) => c.textContent));
-  expect(items('Branches')).toEqual([['kl/old', '2 ahead, 1 behind main · not merged'], ['kl/done', '0 ahead, 1 behind main · merged']]);
-  expect(items('Stale branches')).toEqual([['kl/old', 'last commit 15 days ago']]);
-  expect(items('Cards with a PR link')).toEqual([['Fix login', 'PR link #12']]);
-  after('Cards with a PR link').querySelector('button')!.click();
-  expect(sent[sent.length - 1]).toEqual({ type: 'openPr', cardId: 'a1' });
-  update({ noBranch: 'Folder not trusted', currentBranch: null });
-  expect(after('Branches').textContent).toBe('Folder not trusted');
+const git = {
+  total: 7,
+  weeks: weeks(4, 0, 3),
+  authors: [{ label: 'You', count: 4, you: true }, { label: '<b>Ann</b> with a name too long to draw', count: 3, you: false }],
+  days: Array.from({ length: 178 }, (_, i) => ({ label: `Day ${i + 1}`, count: i % 5 === 4 ? 0 : 1, level: i % 5 === 4 ? 0 : (i % 5) + 1 })),
+  capped: false,
+};
+const stats = (answer: object) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'stats', git: answer } }));
+const figures = () => [...document.querySelectorAll('#charts figure')];
+const texts = () => figures().map((f) => (f.querySelector('svg') ? f.querySelector('figcaption')!.textContent : f.textContent));
+const asked = () => sent.filter((m) => m.type === 'loadStats').map((m) => m.refresh);
+const finished = { weeks: weeks(2, 1), median: '2 days 4 h', timed: 3, times: [{ title: 'Fix <i>login</i>', time: '2 days 4 h' }, { title: 'Tidy', time: 'under 1 min' }] };
+
+test('Overview: six charts in order, each with a summary, a drawing named by it and a table', () => {
+  update({ cardStats: finished });
+  stats(git);
+  expect([...document.querySelectorAll('#charts h3')].map((h) => h.textContent)).toEqual([
+    '1. Commits per week', '2. Commits by author', '3. Activity', '4. Cards per column', '5. Time from In Progress to Done', '6. Cards finished per week',
+  ]);
+  expect($('#overview').textContent).toContain("Charts 4 to 6 use this board's data only, on this computer.");
+  expect(texts()).toEqual([
+    '7 commits in 26 weeks, 3 this week. Most: 4 in the week of W24.',
+    'You made 4 of 7 commits in 26 weeks.',
+    'Commits on 143 days in 26 weeks. Busiest: Day 1 with 1 commit.',
+    '4 cards in 2 columns. Most: To Do with 3.',
+    'Median time 2 days 4 h, from 3 finished cards.',
+    '3 cards finished in 26 weeks, 1 this week.',
+  ]);
+  for (const [i, f] of figures().entries()) {
+    const svg = f.querySelector('svg')!;
+    expect([svg.getAttribute('role'), svg.getAttribute('aria-label')]).toEqual(['img', texts()[i]]);
+    expect([f.querySelector('summary')!.textContent, f.querySelectorAll('table thead th[scope="col"]').length]).toEqual(['Show as table', 2]);
+  }
+  const rows = (i: number) => [...figures()[i].querySelectorAll('tbody tr')].map((tr) => [...tr.children].map((c) => c.textContent));
+  expect([rows(0).length, rows(2).length, rows(5).length]).toEqual([26, 143, 26]);
+  expect(rows(1)).toEqual([['You', '4'], ['<b>Ann</b> with a name too long to draw', '3']]); // The whole name, as text.
+  expect(rows(3)).toEqual([['To Do', '3'], ['Done', '1']]);
+  expect(rows(4)).toEqual([['Fix <i>login</i>', '2 days 4 h'], ['Tidy', 'under 1 min']]);
+  expect(figures()[1].querySelector('.name:not(.you)')!.textContent).toBe('<b>Ann</b> with a name…');
+  expect([...figures()[1].querySelectorAll('title')].map((t) => t.textContent)).toEqual(['You: 4 commits', '<b>Ann</b> with a name too long to draw: 3 commits']);
+  expect(document.querySelector('#charts b, #charts i, #charts [style]')).toBeNull(); // No markup from names; the CSP blocks inline styles.
+  expect(figures()[2].querySelectorAll('.cell').length).toBe(178 + 5); // The legend has the other five.
+  expect([...figures()[4].querySelectorAll('p')].map((p) => p.textContent)).toEqual(['Based on the last 1,000 events.', 'Columns are matched by their current name.', 'Matched by card title.']);
+  expect(figures()[5].querySelector('p')!.textContent).toBe('Based on the last 1,000 events.');
+  expect(figures()[0].innerHTML + figures()[5].innerHTML).not.toMatch(/NaN|undefined|Infinity/);
+});
+
+test('Overview: loading, errors and empty states; the board charts show in every case', () => {
+  expect(texts()).toEqual([...Array(3).fill('Loading Git history…'), '4 cards in 2 columns. Most: To Do with 3.', 'No finished cards yet', 'No finished cards in the last 26 weeks']);
+  stats({ error: 'Git charts need a trusted folder.' });
+  expect(texts().slice(0, 4)).toEqual([...Array(3).fill('Git charts need a trusted folder.'), '4 cards in 2 columns. Most: To Do with 3.']);
+  update({ cards: [], cardStats: { ...finished, median: null, timed: 0, times: [] } });
+  stats({ ...git, total: 0, weeks: weeks(), authors: [], days: git.days.map((d) => ({ ...d, count: 0, level: 0 })) });
+  expect(texts().slice(0, 5)).toEqual([...Array(3).fill('No commits in the last 6 months'), 'No cards on the board yet', 'No finished card with a known start']);
+  expect($('#stats-capped').hidden).toBe(true);
+  stats({ ...git, capped: true });
+  expect([$('#stats-capped').hidden, $('#stats-capped').textContent]).toEqual([false, 'Showing the latest 20,000 commits.']);
+});
+
+test('Overview: asks for the Git charts when shown, on Refresh, and when the repository state changes', () => {
+  sent.length = 0;
+  update({});
+  expect(asked()).toEqual([]); // Not while the Board page is shown.
+  $('[data-section="overview"]').click();
+  $('#stats-refresh').click(); // One is on its way.
+  expect(asked()).toEqual([false]);
+  stats(git);
+  update({ currentBranch: 'kl/x' });
+  expect([asked(), texts()[0]]).toEqual([[false], '7 commits in 26 weeks, 3 this week. Most: 4 in the week of W24.']);
+  $('#stats-refresh').click();
+  expect([asked(), texts()[0]]).toEqual([[false, true], 'Loading Git history…']);
+  stats({ error: 'Git charts need a trusted folder.' });
+  update({ noBranch: 'Folder not trusted', currentBranch: null, base: null });
+  update({}); // Trusted now.
+  expect(asked()).toEqual([false, true, true, true]);
+  sent.length = 0;
+  boot(saved, { section: 'overview' }); // Another tab and back: the page is kept, and it asks once.
+  expect([$('#overview').hidden, asked()]).toEqual([false, [false]]);
+});
+
+test('Overview: an unrelated refresh leaves an open table and the focus alone; new data keeps it open', () => {
+  stats(git);
+  const details = () => figures()[3].querySelector('details')!;
+  details().open = true;
+  details().querySelector('summary')!.focus();
+  const before = details();
+  update({ currentBranch: 'kl/x' });
+  expect([details() === before, document.activeElement]).toEqual([true, before.querySelector('summary')]);
+  update({ cards: [card('a1', 'One')] });
+  expect([details() === before, details().open, document.activeElement]).toEqual([false, true, details().querySelector('summary')]);
 });
 
 const toast = () => [...document.querySelectorAll('.toast-box')].map((t) => [t.parentElement!.getAttribute('role'), t.querySelector('.toast-text')!.textContent]);
@@ -318,7 +395,7 @@ test('toolbar: three pages in text, the current one marked, and no rail or remov
   expect(document.querySelector('#rail, #branches, #activity, [data-section="branches"], [data-section="activity"]')).toBeNull();
   expect($('#branch').textContent).toBe('On branch: main');
   $('[data-section="overview"]').click();
-  expect(latest()).toEqual({ type: 'section', section: 'overview' });
+  expect(sent.slice(-2)).toEqual([{ type: 'loadStats', refresh: false }, { type: 'section', section: 'overview' }]);
   expect([$('#overview').hidden, $('#board-view').hidden, $('#board-tools').hidden, $('#title').textContent]).toEqual([false, true, true, 'Overview']);
   expect(pages().map((p) => p[2])).toEqual(['false', 'page', 'false']);
   update({ merge: { card: null, conflicts: 1 } });
@@ -433,10 +510,95 @@ test('Remove PR link shows only on a card with a link, and keeps the dialog and 
   dialog.close();
 });
 
-test('branch names and "No branch yet" are plain muted text, not code', () => {
-  update({});
-  expect([...document.querySelectorAll('#board .card .branch')].map((e) => [e.tagName, e.textContent])).toEqual([['SPAN', 'No branch yet'], ['SPAN', 'No branch yet'], ['SPAN', 'kl/tidy'], ['SPAN', 'kl/ship']]);
+test('"No branch yet" shows only where a branch is expected; a branch always shows, as plain text', () => {
+  const at = (['none', 'start', 'review', 'merge'] as const).map((action) => ({ id: action, name: action, action, actionText: '' }));
+  const cards = at.flatMap(({ id }) => [card(`${id}1`, 'With', { columnId: id, branch: `kl/${id}` }), card(`${id}2`, 'Without', { columnId: id })]);
+  update({ columns: at, cards });
+  const text = [...document.querySelectorAll('#board .card')].map((c) => [...c.querySelectorAll('.branch')].map((e) => [e.tagName, e.textContent]).flat());
+  const missing = ['SPAN', 'No branch yet'];
+  expect(text).toEqual([['SPAN', 'kl/none'], [], ['SPAN', 'kl/start'], missing, ['SPAN', 'kl/review'], missing, ['SPAN', 'kl/merge'], missing]);
   expect(document.querySelector('code')).toBeNull();
+});
+
+const files = [{ path: 'a.txt', tracked: true }, { path: 'b.txt', tracked: false }, { path: 'c.txt', tracked: true }];
+const inReview = { columns, cards: state.cards.map((c) => (c.id === 'a3' ? { ...c, columnId: 'c3' } : c)), review: { ...review, files, total: 3 } };
+const message = () => $<HTMLInputElement>('#review-message').value;
+const boxes = () => [...document.querySelectorAll<HTMLInputElement>('#review-files input')].map((b) => [b.dataset.path, b.checked]);
+/** Types a message, unticks a.txt and ticks b.txt. */
+function typeDraft(): void {
+  update(inReview);
+  set('#review-message', 'half a mess');
+  for (const i of [0, 1]) document.querySelectorAll<HTMLInputElement>('#review-files input')[i].click();
+}
+
+test('a half-typed commit message and the ticks survive a tab switch', () => {
+  typeDraft();
+  boot(saved, inReview);
+  expect([message(), boxes()]).toEqual(['half a mess', [['a.txt', false], ['b.txt', true], ['c.txt', true]]]);
+  // a.txt is gone, and d.txt and e.txt are new: they take the default.
+  const now = [files[1], files[2], { path: 'd.txt', tracked: true }, { path: 'e.txt', tracked: false }];
+  boot(saved, { ...inReview, review: { ...inReview.review, files: now } });
+  expect(boxes()).toEqual([['b.txt', true], ['c.txt', true], ['d.txt', true], ['e.txt', false]]);
+  boot(saved, { ...inReview, review: null }); // Another branch checked out for a while; the card is still in review.
+  update(inReview);
+  expect(message()).toBe('half a mess');
+});
+
+test('the kept message is dropped once committed, once its card leaves review, and when it is not valid', () => {
+  const fresh = ['', [['a.txt', true], ['b.txt', false], ['c.txt', true]]];
+  const submit = () => $('#review-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  typeDraft();
+  submit();
+  expect(latest()).toEqual({ type: 'commit', cardId: 'a3', paths: ['b.txt', 'c.txt'], message: 'half a mess' });
+  update({ ...inReview, noticeId: 1, notice: { kind: 'error', text: 'No' } });
+  expect(message()).toBe('half a mess'); // Refused, so it is kept.
+  submit();
+  const sentState = saved;
+  update({ ...inReview, noticeId: 2, notice: ok });
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(saved, inReview);
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(sentState, { ...inReview, noticeId: 2, notice: ok }); // The commit ended while another tab was shown.
+  expect(message()).toBe('');
+
+  boot(undefined);
+  typeDraft();
+  const typed = saved as { draft: { card: string; message: string; ticks: unknown[] } };
+  update({ columns }); // Moved out of review, then back.
+  update(inReview);
+  expect([message(), boxes()]).toEqual(fresh);
+  boot(typed, { ...inReview, review: { ...inReview.review, cardId: 'a4' } });
+  expect(message()).toBe('');
+  const bad = [null, 'x', 7, { ...typed.draft, card: '../x' }, { ...typed.draft, message: 5 }, { ...typed.draft, message: 'x'.repeat(201) }, { ...typed.draft, ticks: 'x' }];
+  for (const draft of bad) {
+    boot({ ...typed, draft }, inReview);
+    expect([message(), boxes()], JSON.stringify(draft)).toEqual(fresh);
+  }
+  boot({ ...typed, draft: { ...typed.draft, ticks: [['a.txt', 'no'], 'b.txt', null, ['b.txt', true]] } }, inReview);
+  expect(boxes()).toEqual([['a.txt', true], ['b.txt', true], ['c.txt', true]]);
+});
+
+test('Filter and the help close on a click outside, but not on their own button; the Review drawer stays', () => {
+  const click = (sel: string) => {
+    $(sel).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    $(sel).click();
+  };
+  const open = () => ['#filters', '#help', '#review'].map((s) => !$(s).hidden);
+  update({ review });
+  click('#filter-toggle');
+  click('#filter-text');
+  expect(open()).toEqual([true, false, true]);
+  click('.column h2');
+  expect([...open(), $('#filter-toggle').getAttribute('aria-expanded')]).toEqual([false, false, true, 'false']);
+  click('#filter-toggle');
+  click('#filter-toggle');
+  expect(open()).toEqual([false, false, true]); // Closed once, not reopened.
+  click('#help-toggle');
+  click('#steps');
+  expect(open()).toEqual([false, true, true]);
+  const before = sent.length;
+  click('#title');
+  expect([open(), sent.slice(before)]).toEqual([[false, false, true], [{ type: 'steps', collapsed: true }]]);
 });
 
 test('the host can choose the page, but only one that exists', () => {
